@@ -1,0 +1,24 @@
+{
+  "configurations": [
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "name": "Debug Bunuvi",
+      "target": "Bunuvi",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug Bunuvi"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "name": "Release Bunuvi",
+      "target": "Bunuvi",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release Bunuvi"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "models": [
+    {
+      "id": "parakeet-ultra",
+      "engine": "parakeetUltra"
+    },
+    {
+      "id": "qwen-1.7b-8bit",
+      "engine": "qwen"
+    }
+  ],
+  "samples": [
+    {
+      "id": "mixed",
+      "audio": "Fixtures/spanish-english.mp3",
+      "reference": "Fixtures/sample_text.md",
+      "languages": [
+        "auto",
+        "es",
+        "en"
+      ],
+      "terms": [
+        "machine learning",
+        "déjà vu",
+        "GitHub",
+        "SwiftUI",
+        "ChatGPT"
+      ]
+    },
+    {
+      "id": "spanish",
+      "audio": "Fixtures/spanish.mp3",
+      "reference": "Fixtures/spanish.md",
+      "languages": [
+        "auto",
+        "es"
+      ],
+      "terms": [
+        "JavaScript",
+        "8:30"
+      ]
+    },
+    {
+      "id": "english",
+      "audio": "Fixtures/english.mp3",
+      "reference": "Fixtures/english.md",
+      "languages": [
+        "auto",
+        "en"
+      ],
+      "terms": [
+        "JavaScript",
+        "8:30"
+      ]
+    }
+  ]
+}

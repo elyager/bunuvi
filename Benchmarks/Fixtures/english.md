@@ -1,0 +1,1 @@
+Yesterday afternoon, while working on my computer, I noticed that an application was using way too much memory. At first, I thought it was an operating system issue, but after checking the logs, I found a bug in JavaScript. Interestingly, the problem only appeared after 8:30 at night. Why was that happening? I'm still not entirely sure, although I have a couple of theories.

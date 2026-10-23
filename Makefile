@@ -1,0 +1,79 @@
+APP      := Bunuvi
+SIGNING_IDENTITY ?= -
+RELEASE_SIGNING_IDENTITY ?=
+BUILDDIR := .build/release
+XCODE_PRODUCTS := .build/xcode/Build/Products/Release
+BUNDLE   := $(BUILDDIR)/$(APP).app
+LOCAL_SIGNING = CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO
+RELEASE_SETTINGS = ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO DEAD_CODE_STRIPPING=YES
+
+.PHONY: build test bundle run stop clean install
+
+build:
+	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme Bunuvi -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages $(RELEASE_SETTINGS) $(LOCAL_SIGNING) build
+	mkdir -p $(BUILDDIR)
+	cp $(XCODE_PRODUCTS)/$(APP) $(BUILDDIR)/$(APP)
+	cp -R $(XCODE_PRODUCTS)/*.bundle $(BUILDDIR)/
+
+test:
+	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme Bunuvi -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages -only-testing:BunuviTests $(RELEASE_SETTINGS) $(LOCAL_SIGNING) ENABLE_TESTABILITY=YES test
+
+bundle: build
+	rm -rf $(BUNDLE)
+	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources
+	cp $(BUILDDIR)/$(APP) $(BUNDLE)/Contents/MacOS/$(APP)
+	cp Resources/Info.plist $(BUNDLE)/Contents/Info.plist
+	cp Resources/AppIcon.icns $(BUNDLE)/Contents/Resources/AppIcon.icns
+	cp -R $(BUILDDIR)/*.bundle $(BUNDLE)/Contents/Resources/
+	codesign --force --timestamp=none --sign "$(SIGNING_IDENTITY)" "$(BUNDLE)"
+
+.PHONY: dmg check-release-signing
+check-release-signing:
+	@case "$(RELEASE_SIGNING_IDENTITY)" in \
+		"Developer ID Application: "?*) ;; \
+		*) echo 'Set RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)" to build a release DMG.' >&2; exit 1 ;; \
+	esac
+
+dmg: check-release-signing
+	$(MAKE) bundle
+	sh Scripts/make-dmg.sh "$(BUNDLE)" "$(RELEASE_SIGNING_IDENTITY)"
+
+run: bundle stop
+	open $(BUNDLE)
+
+install: bundle stop
+	rm -rf /Applications/$(APP).app
+	cp -R $(BUNDLE) /Applications/$(APP).app
+	open /Applications/$(APP).app
+
+stop:
+	-pkill -x $(APP) 2>/dev/null; true
+
+clean:
+	rm -rf .build
+
+# Standalone benchmark executable and bundle; does not build or copy Bunuvi.
+.PHONY: model-lab test-model-lab
+model-lab:
+	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme ModelLab -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages $(RELEASE_SETTINGS) $(LOCAL_SIGNING) build
+	mkdir -p "$(BUILDDIR)/Model Lab.app/Contents/MacOS" "$(BUILDDIR)/Model Lab.app/Contents/Resources"
+	cp "$(XCODE_PRODUCTS)/ModelLab" "$(BUILDDIR)/ModelLab"
+	cp -R $(XCODE_PRODUCTS)/*.bundle $(BUILDDIR)/
+	cp "$(BUILDDIR)/ModelLab" "$(BUILDDIR)/Model Lab.app/Contents/MacOS/ModelLab"
+	cp Resources/ModelLab-Info.plist "$(BUILDDIR)/Model Lab.app/Contents/Info.plist"
+	cp Resources/AppIcon.icns "$(BUILDDIR)/Model Lab.app/Contents/Resources/AppIcon.icns"
+	cp -R $(XCODE_PRODUCTS)/*.bundle "$(BUILDDIR)/Model Lab.app/Contents/Resources/"
+	codesign --force --timestamp=none --sign "$(SIGNING_IDENTITY)" "$(BUILDDIR)/Model Lab.app"
+
+test-model-lab:
+	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme ModelLab -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages -only-testing:ModelLabTests $(RELEASE_SETTINGS) $(LOCAL_SIGNING) ENABLE_TESTABILITY=YES test
+
+# Run sequentially, including under make -j: both Swift suites share build products.
+.PHONY: check test-benchmarks
+check:
+	$(MAKE) test
+	$(MAKE) test-model-lab
+	$(MAKE) test-benchmarks
+
+test-benchmarks:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Benchmarks -p test_benchmark.py

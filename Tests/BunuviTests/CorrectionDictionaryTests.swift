@@ -1,0 +1,88 @@
+@testable import SpeechCore
+import XCTest
+import AppKit
+@testable import Bunuvi
+
+@MainActor
+final class CorrectionDictionaryTests: XCTestCase {
+    func testLearnsSpellingCapitalizationAndShortPhrases() async throws {
+        XCTAssertEqual(CorrectionDictionary.inferCorrection(original: "Please open notion notes today.", corrected: "Please open Notion Notes today."),
+                       CorrectionRule(original: "notion notes", replacement: "Notion Notes"))
+        XCTAssertEqual(CorrectionDictionary.inferCorrection(original: "Ask yager about this", corrected: "Ask Yager about this"),
+                       CorrectionRule(original: "yager", replacement: "Yager"))
+        XCTAssertEqual(CorrectionDictionary.inferCorrection(original: "Habla con Javier mañana", corrected: "Habla con Yager mañana"),
+                       CorrectionRule(original: "Javier", replacement: "Yager"))
+    }
+
+    func testRejectsDeletionAppendRewriteNumbersAndPunctuationOnly() async throws {
+        for (original, corrected) in [
+            ("Please call John tomorrow", "Please call tomorrow"),
+            ("Please call John", "Please call John tomorrow"),
+            ("Please call John tomorrow", "Send an email instead"),
+            ("Meet at 5 tomorrow", "Meet at 6 tomorrow"),
+            ("Hello John.", "Hello, John!"),
+            ("John", "Bob")
+        ] {
+            XCTAssertNil(CorrectionDictionary.inferCorrection(original: original, corrected: corrected), "\(original) → \(corrected)")
+        }
+    }
+
+    func testSingleWordLearningRequiresVerifiedSource() async throws {
+        XCTAssertNil(CorrectionDictionary.inferCorrection(original: "Jager", corrected: "Yager"))
+        XCTAssertEqual(CorrectionDictionary.inferCorrection(original: "Jager", corrected: "Yager", allowSingleWord: true),
+                       CorrectionRule(original: "Jager", replacement: "Yager"))
+    }
+
+    func testOnlyExtractsTheAnchoredInsertionIncludingUnicode() async throws {
+        let destination = CorrectionMonitor.Destination(element: AXUIElementCreateSystemWide(),
+                                                       prefix: "📝 Antes: ", suffix: " Después.")
+        XCTAssertEqual(destination.insertedText(in: "📝 Antes: Habla con Yager mañana Después."), "Habla con Yager mañana")
+        XCTAssertNil(destination.insertedText(in: "Other document: Habla con Yager mañana Después."))
+        XCTAssertNil(destination.insertedText(in: "📝 Antes: Habla con Yager mañana Changed suffix."))
+    }
+
+    func testLiteralWholeWordRulesPersistAndCanBeForgotten() async throws {
+        try withDictionary { dictionary, defaults in
+            dictionary.learn(original: "Please ask don today", corrected: "Please ask Dawn today")
+            XCTAssertEqual(dictionary.apply(to: "DON, donald, don't, don’t, don."), "Dawn, donald, don't, don’t, Dawn.")
+            dictionary.learn(original: "Please ask Dawn today", corrected: "Please ask Donna today")
+            XCTAssertEqual(dictionary.apply(to: "Ask don and Dawn."), "Ask Donna and Donna.")
+            let restored = CorrectionDictionary(defaults: defaults)
+            XCTAssertEqual(restored.rules, dictionary.rules)
+            restored.remove(try XCTUnwrap(restored.rules.first(where: { $0.original == "don" })))
+            XCTAssertEqual(restored.apply(to: "Ask don."), "Ask don.")
+        }
+    }
+
+    func testReplacementsUseOnePassAndLongestPhraseFirst() async throws {
+        try withDictionary { dictionary, _ in
+            dictionary.learn(original: "Please use alpha here", corrected: "Please use beta here")
+            dictionary.learn(original: "Please use beta here", corrected: "Please use gamma here")
+            // The first rule is intentionally updated when its output is corrected.
+            XCTAssertEqual(dictionary.apply(to: "alpha beta"), "gamma gamma")
+            dictionary.learn(original: "Please open notion today", corrected: "Please open Notion today")
+            dictionary.learn(original: "Please open notion notes today", corrected: "Please open Notion Notes today")
+            XCTAssertEqual(dictionary.apply(to: "notion notes and notion"), "Notion Notes and Notion")
+            dictionary.learn(original: "Please use gamma here", corrected: "Please use $1 here")
+            XCTAssertEqual(dictionary.apply(to: "alpha"), "gamma") // Numeric edits are ignored.
+        }
+    }
+
+    func testDisabledLearningKeepsExistingRulesButAddsNothing() async throws {
+        try withDictionary { dictionary, defaults in
+            dictionary.learn(original: "Please call Jager today", corrected: "Please call Yager today")
+            dictionary.learnsCorrections = false
+            dictionary.learn(original: "Please call John today", corrected: "Please call Bob today")
+            XCTAssertEqual(dictionary.rules.count, 1)
+            XCTAssertEqual(dictionary.apply(to: "Call Jager."), "Call Yager.")
+            XCTAssertFalse(CorrectionDictionary(defaults: defaults).learnsCorrections)
+        }
+    }
+
+    private func withDictionary(_ body: (CorrectionDictionary, UserDefaults) throws -> Void) throws {
+        let name = "CorrectionDictionaryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        try body(CorrectionDictionary(defaults: defaults), defaults)
+    }
+}

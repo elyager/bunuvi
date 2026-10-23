@@ -1,0 +1,42 @@
+// swift-tools-version:5.10
+import PackageDescription
+
+let package = Package(
+    name: "Bunuvi",
+    platforms: [.macOS(.v14)],
+    products: [
+        .executable(name: "Bunuvi", targets: ["Bunuvi"]),
+        .executable(name: "ModelLab", targets: ["ModelLab"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.12.0"),
+        .package(url: "https://github.com/Blaizzy/mlx-audio-swift.git", exact: "0.1.3"),
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", from: "0.30.6"),
+    ],
+    targets: [
+        .target(
+            name: "SpeechCore",
+            dependencies: [
+                .product(name: "FluidAudio", package: "FluidAudio"),
+                .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
+            ]
+        ),
+        .executableTarget(
+            name: "Bunuvi",
+            dependencies: ["SpeechCore"]
+        ),
+        .executableTarget(
+            name: "ModelLab",
+            dependencies: ["SpeechCore"]
+        ),
+        .testTarget(
+            name: "BunuviTests",
+            dependencies: ["Bunuvi", "SpeechCore"]
+        ),
+        .testTarget(
+            name: "ModelLabTests",
+            dependencies: ["ModelLab", "SpeechCore"]
+        ),
+    ]
+)

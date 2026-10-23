@@ -1,0 +1,21 @@
+# SwiftPM
+.build/
+.swiftpm/
+
+# Xcode (if anyone opens the package in Xcode)
+xcuserdata/
+DerivedData/
+*.xcworkspace/xcuserdata/
+
+# Generated releases and reports
+/output/
+
+# LLVM profiling data
+*.profraw
+*.profdata
+
+# macOS
+.DS_Store
+
+# Python benchmark bytecode
+__pycache__/
