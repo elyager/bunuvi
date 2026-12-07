@@ -53,7 +53,12 @@ clean:
 	rm -rf .build
 
 # Standalone benchmark executable and bundle; does not build or copy Bunuvi.
-.PHONY: model-lab test-model-lab
+.PHONY: model-lab test-model-lab setup-phonon
+PHONON_PYTHON ?= python3.11
+setup-phonon:
+	$(PHONON_PYTHON) -m venv .build/phonon-venv
+	.build/phonon-venv/bin/python3 -m pip install 'fermion-research[mlx]==0.2.13'
+
 model-lab:
 	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme ModelLab -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages $(RELEASE_SETTINGS) $(LOCAL_SIGNING) build
 	mkdir -p "$(BUILDDIR)/Model Lab.app/Contents/MacOS" "$(BUILDDIR)/Model Lab.app/Contents/Resources"

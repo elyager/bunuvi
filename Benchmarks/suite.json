@@ -7,6 +7,10 @@
     {
       "id": "qwen-1.7b-8bit",
       "engine": "qwen"
+    },
+    {
+      "id": "phonon-2.5",
+      "engine": "phonon25"
     }
   ],
   "samples": [

@@ -28,7 +28,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "ModelLab",
-            dependencies: ["SpeechCore"]
+            dependencies: ["SpeechCore"],
+            resources: [.copy("Resources/phonon_worker.py")]
         ),
         .testTarget(
             name: "BunuviTests",

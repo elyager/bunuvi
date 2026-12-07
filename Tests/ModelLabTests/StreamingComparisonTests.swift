@@ -4,13 +4,16 @@ import XCTest
 
 final class StreamingComparisonTests: XCTestCase {
     func testStreamingCatalogKeepsProductionChoicesSeparate() {
-        XCTAssertEqual(ComparisonModel.allCases.filter { !$0.isStreaming }.map(\.rawValue), Engine.allCases.map(\.rawValue))
+        XCTAssertEqual(ComparisonModel.allCases.filter { !$0.isStreaming }.map(\.rawValue),
+                       Engine.allCases.map(\.rawValue) + ["phonon25"])
         XCTAssertEqual(ComparisonModel.allCases.filter(\.isStreaming).count, 3)
-        XCTAssertEqual(ComparisonModel.allCases, [.parakeetUltra, .qwen,
+        XCTAssertEqual(ComparisonModel.allCases, [.parakeetUltra, .qwen, .phonon25,
                                                 .streamAppleEnglish, .streamAppleSpanish, .streamNemotron])
         XCTAssertTrue(ComparisonModel.streamAppleSpanish.detail.contains("Spanish"))
         XCTAssertTrue(ComparisonModel.streamNemotron.detail.contains("mixed"))
         XCTAssertThrowsError(try ComparisonModel.parakeetUltra.makeStreamingEngine())
+        XCTAssertThrowsError(try ComparisonModel.phonon25.makeStreamingEngine())
+        XCTAssertTrue(ComparisonModel.phonon25.detail.contains("ignores"))
     }
 
     func testTimelineDropsEmptyDuplicateAndOutOfSessionCallbacks() {

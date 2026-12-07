@@ -3,14 +3,20 @@ import Foundation
 
 /// Lab choices are independent of the production dictation model preference.
 enum ComparisonModel: String, CaseIterable, Identifiable {
-    case parakeetUltra, qwen
+    case parakeetUltra, qwen, phonon25
     case streamAppleEnglish, streamAppleSpanish, streamNemotron
 
     var id: String { rawValue }
-    var isStreaming: Bool { Engine(rawValue: rawValue) == nil }
+    var isStreaming: Bool {
+        switch self {
+        case .streamAppleEnglish, .streamAppleSpanish, .streamNemotron: return true
+        default: return false
+        }
+    }
     var displayName: String {
         if let batch = Engine(rawValue: rawValue) { return batch.displayName }
         switch self {
+        case .phonon25: return "Phonon-2.5"
         case .streamAppleEnglish: return "Apple Speech · Live English"
         case .streamAppleSpanish: return "Apple Speech · Live Español"
         case .streamNemotron: return "Nemotron 3.5 · Live"
@@ -19,6 +25,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
+        case .phonon25: return "Automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
         case .streamAppleEnglish: return "Fixed English locale · macOS 26+ · Apple-managed speech assets."
         case .streamAppleSpanish: return "Fixed Mexican Spanish locale · macOS 26+ · Apple-managed speech assets."
         case .streamNemotron: return "Automatic / mixed language · same adapter as Bunuvi’s mixed-language live dictation."

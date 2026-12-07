@@ -1,12 +1,20 @@
 import unittest
 from benchmark import character_distance, edit_counts, score, run_model, main
 import itertools
+import array
+import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
+
+spec = importlib.util.spec_from_file_location(
+    'phonon_worker', Path(__file__).resolve().parents[1] / 'Sources/ModelLab/Resources/phonon_worker.py')
+phonon_worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(phonon_worker)
 
 
 class MetricsTests(unittest.TestCase):
@@ -45,6 +53,7 @@ class WorkerFailureTests(unittest.TestCase):
             suite.write_text(json.dumps({'models': [
                 {'id': 'ultra', 'engine': 'parakeetUltra'},
                 {'id': 'qwen', 'engine': 'qwen'},
+                {'id': 'phonon', 'engine': 'phonon25'},
             ], 'samples': []}))
             worker = root / 'worker'
             worker.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"type":"prepared","prepare_seconds":0}\' > "$4"\n')
@@ -78,6 +87,56 @@ class WorkerFailureTests(unittest.TestCase):
             self.assertEqual(result['status'], 'timeout')
             worker.kill.assert_called_once()
             self.assertEqual(worker.wait.call_count, 2)
+
+
+class PhononWorkerTests(unittest.TestCase):
+    def test_repetitions_share_loaded_model_samples_and_start_barriers(self):
+        samples = array.array('f', [0.25, -0.25] * 800)
+        np = SimpleNamespace(fromfile=Mock(return_value=samples))
+        speech = Mock()
+        speech.transcribe_array_detailed.return_value = SimpleNamespace(text=' Hola hello ', truncated=False)
+        job = dict(model=dict(id='phonon', engine='phonon25'), repetitions=2, startSignal='/tmp/start',
+                   cases=[dict(id='mixed-es', language='es', samples='input.f32', conversion_seconds=0.1)])
+        waited = []
+        with tempfile.TemporaryFile(mode='w+') as output:
+            def wait(path):
+                output.seek(0)
+                records = [json.loads(line) for line in output]
+                self.assertEqual(records[-1]['type'], 'prepared' if path == '/tmp/start' else 'iteration_ready')
+                waited.append(path)
+            with patch.object(phonon_worker, 'wait_for_signal', side_effect=wait):
+                phonon_worker.run(job, output, speech, np, 0.2, {})
+            output.seek(0)
+            records = [json.loads(line) for line in output]
+        self.assertEqual(waited, ['/tmp/start', '/tmp/start-0', '/tmp/start-1'])
+        self.assertEqual(speech.transcribe_array_detailed.call_count, 2)
+        self.assertTrue(all(call.args[0] is samples for call in speech.transcribe_array_detailed.call_args_list))
+        results = [r for r in records if r['type'] == 'result']
+        self.assertEqual([r['iteration'] for r in results], [0, 1])
+        self.assertTrue(all(r['requested_language'] == 'es' and r['effective_language'] == 'auto' for r in results))
+        self.assertEqual(results[0]['samples_sha256'], hashlib.sha256(samples.tobytes()).hexdigest())
+        self.assertEqual(results[0]['audio_seconds'], 0.1)
+        self.assertEqual(results[0]['text'], 'Hola hello')
+
+    def test_conversion_and_truncation_failures_preserve_other_cases(self):
+        samples = array.array('f', [0.0] * 1600)
+        np = SimpleNamespace(fromfile=Mock(return_value=samples))
+        speech = Mock()
+        speech.transcribe_array_detailed.side_effect = [
+            SimpleNamespace(text='partial', truncated=True),
+            SimpleNamespace(text='complete', truncated=False),
+        ]
+        job = dict(model=dict(id='phonon'), repetitions=1, cases=[
+            dict(id='bad-audio', error='Empty audio'),
+            dict(id='truncated', language='auto', samples='a.f32', conversion_seconds=0),
+            dict(id='good', language='auto', samples='b.f32', conversion_seconds=0),
+        ])
+        with tempfile.TemporaryFile(mode='w+') as output:
+            phonon_worker.run(job, output, speech, np, 0, {})
+            output.seek(0)
+            records = [json.loads(line) for line in output]
+        self.assertEqual([r['case'] for r in records if r['type'] == 'case_error'], ['bad-audio', 'truncated'])
+        self.assertEqual([r['text'] for r in records if r['type'] == 'result'], ['complete'])
 
 
 if __name__ == '__main__':

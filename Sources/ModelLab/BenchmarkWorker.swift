@@ -38,6 +38,9 @@ enum BenchmarkWorker {
         Task {
             do {
                 let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: URL(fileURLWithPath: input)))
+                if job.model.engine == "phonon25" {
+                    try PhononBenchmarkWorker.replaceProcess(job: job, output: output)
+                }
                 FileManager.default.createFile(atPath: output, contents: nil)
                 let file = try FileHandle(forWritingTo: URL(fileURLWithPath: output))
                 defer { try? file.close() }
@@ -76,20 +79,7 @@ enum BenchmarkWorker {
                 for test in job.cases {
                     do {
                         let conversion = ContinuousClock.now
-                        let samples: [Float]
-                        if let silence = test.silenceSeconds {
-                            guard silence > 0, silence <= 3600 else {
-                                throw TranscriberError.inferenceFailed("Invalid silence duration")
-                            }
-                            samples = [Float](repeating: 0, count: Int(silence * 16000))
-                        } else {
-                            guard let audio = test.audio, (1...100).contains(test.copies) else {
-                                throw TranscriberError.inferenceFailed("Invalid benchmark audio/copies")
-                            }
-                            let original = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: audio))
-                            guard !original.isEmpty else { throw TranscriberError.inferenceFailed("Empty audio") }
-                            samples = Array(repeating: original, count: test.copies).flatMap { $0 }
-                        }
+                        let samples = try loadSamples(test)
                         let conversionSeconds = seconds(since: conversion)
                         guard let language = DictationLanguage(rawValue: test.language) else {
                             throw TranscriberError.inferenceFailed("Invalid language")
@@ -127,6 +117,22 @@ enum BenchmarkWorker {
             }
         }
         return true
+    }
+
+    /// Shared conversion keeps Phonon and the native models on identical 16 kHz input.
+    static func loadSamples(_ test: Case) throws -> [Float] {
+        if let silence = test.silenceSeconds {
+            guard silence > 0, silence <= 3600 else {
+                throw TranscriberError.inferenceFailed("Invalid silence duration")
+            }
+            return [Float](repeating: 0, count: Int(silence * 16000))
+        }
+        guard let audio = test.audio, (1...100).contains(test.copies) else {
+            throw TranscriberError.inferenceFailed("Invalid benchmark audio/copies")
+        }
+        let original = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: audio))
+        guard !original.isEmpty else { throw TranscriberError.inferenceFailed("Empty audio") }
+        return Array(repeating: original, count: test.copies).flatMap { $0 }
     }
 
     private static func seconds(since start: ContinuousClock.Instant) -> Double {

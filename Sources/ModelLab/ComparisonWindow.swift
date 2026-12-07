@@ -103,6 +103,8 @@ private struct ComparisonSetup: View {
                     if controller.first.isStreaming || controller.second.isStreaming {
                         Text("Streaming tests replay the saved recording at speaking speed and display partial text while running. Each streaming pass takes at least the recording’s duration.")
                             .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if controller.first.isStreaming || controller.second.isStreaming || controller.first == .phonon25 || controller.second == .phonon25 {
                         Text("A: \(controller.first.detail)\nB: \(controller.second.detail)")
                             .font(.caption).foregroundStyle(.secondary)
                     }

@@ -12,9 +12,10 @@ The apps share speech adapters and existing model caches, so there is no second
 copy of the model implementation or forced weight download. They can run independently.
 Use `make test-model-lab` for its comparison and streaming tests.
 
-1. Choose two different native models, a language hint, and **Individual**,
-   **Simultaneous**, or both execution modes. Both production batch adapters are
-   available through the existing transcriber factory; first use may download weights.
+1. Choose two different models, a language hint, and **Individual**,
+   **Simultaneous**, or both execution modes. The production batch adapters and
+   Phonon-2.5 are available; first use may download weights. Phonon requires the
+   one-time setup below and detects language automatically.
 2. Choose an English, Spanish, or mixed reference passage, or write your own.
    Record yourself reading it (up to two minutes), or import an audio file.
 3. Listen back and edit the reference to match what you actually said.
@@ -88,19 +89,22 @@ input; microphone capture and live insertion into other apps are separate checks
 
 ## CLI benchmarks
 
-Build Model Lab and compare the two supported batch models:
+Build Model Lab and compare the supported batch models:
 
 ```sh
 make model-lab
+make setup-phonon  # optional Python/MLX runtime, required for Phonon-2.5
 python3 Benchmarks/benchmark.py --stress
 python3 Benchmarks/benchmark.py --models parakeet-ultra qwen-1.7b-8bit --repetitions 3
+python3 Benchmarks/benchmark.py --models phonon-2.5 --repetitions 3
 python3 Benchmarks/benchmark.py --models parakeet-ultra --prepare-only
 python3 -m unittest discover -s Benchmarks -p test_benchmark.py
 ```
 
 The suite covers English, Spanish, mixed speech, language hints, repeated recordings,
-and silence. Engines are `parakeetUltra` and `qwen`, using the same pinned models
-as Bunuvi. Model overrides are unsupported. `--suite` accepts another audio/reference
+and silence. Engines are `parakeetUltra`, `qwen`, and `phonon25`. Ultra and Qwen use
+the same models as Bunuvi; Phonon is benchmark-only. Model overrides are unsupported.
+`--suite` accepts another audio/reference
 suite; `--jobs 2` runs concurrent workers and changes the meaning of latency results.
 
 Reports default to a new directory in `/tmp`. Use `--output .build/benchmarks/my-run`
@@ -114,6 +118,38 @@ measured delivery results. These file benchmarks never record audio or alter set
 Historical reports for retired models are retained as evidence; they do not describe
 the current supported catalog. Model Lab also compares Apple Speech (English/Spanish)
 and Nemotron 3.5 in paced streaming mode.
+
+### Phonon-2.5
+
+[Phonon-2.5](https://huggingface.co/FermionResearch/Phonon-2.5) is Fermion Research's
+multilingual model, derived from NVIDIA Parakeet TDT 0.6B v3, with CC-BY-4.0 weights.
+This integration uses its official Python MLX runtime on Apple silicon. It is a
+batch choice in Model Lab and is included in the default CLI suite, independently
+of Bunuvi's production dictation choices.
+
+Run `make setup-phonon` once. This creates `.build/phonon-venv` and installs
+`fermion-research[mlx]==0.2.13`. Python 3.11 is the default; use
+`make setup-phonon PHONON_PYTHON=/absolute/path/to/python3.13` to choose another
+Python 3.10+ interpreter. First inference preparation downloads the publisher's
+checksum-pinned model into its Fermion cache. The environment is local to this
+checkout; a relocated checkout needs setup again. `BUNUVI_PHONON_PYTHON` can point
+to another environment's absolute Python executable (also for a launched app).
+
+The Swift worker converts audio through the same converter as Ultra/Qwen, saves
+the exact 16 kHz Float32 samples, then replaces itself with the Python worker.
+Cancellation and timeouts therefore target the inference process directly.
+The model loads once per worker, with no inference warm-up before the first pass.
+Repeated and simultaneous runs use the existing preparation and per-pass barriers.
+Conversion excludes sample-file handoff; inference excludes reading those samples.
+RSS uses the inference process's high-water mark, rather than exclusive model memory.
+
+Phonon always detects language, including mixed English/Spanish: `en`/`es` suite
+cases repeat the same automatic decoding, rather than force a language. Each raw
+result records requested/effective language. Preparation records the runtime and
+dependency versions, weight/config hashes and effective decoder configuration.
+The benchmark fixes MLX with the publisher's default `tdt16,dense16` speed options
+and 0.25-second leading pad. The 156 MB download size does not describe resident
+memory; this default expands encoder weights to fp16 for inference.
 
 ## Paced Ultra versus Apple Spanish
 
