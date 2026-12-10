@@ -19,6 +19,8 @@ package actor CohereTranscriber: Transcriber {
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
     private var stdoutBuffer = Data()
+    private var vocabulary: [String] = []
+    private var syncedVocabulary: [String]?
 
     package init(variant: Variant) {
         self.variant = variant
@@ -89,6 +91,28 @@ package actor CohereTranscriber: Transcriber {
             stopProcess()
             throw TranscriberError.modelLoadFailed("Unexpected startup response from Cohere worker")
         }
+        syncedVocabulary = nil
+        syncVocabularyIfNeeded()
+    }
+
+    package func updateVocabulary(_ terms: [String]) async {
+        guard terms != vocabulary else { return }
+        vocabulary = terms
+        syncVocabularyIfNeeded()
+    }
+
+    private func syncVocabularyIfNeeded() {
+        guard let process, process.isRunning, let stdinHandle, syncedVocabulary != vocabulary else { return }
+        let request: [String: Any] = ["type": "set_vocabulary", "terms": vocabulary]
+        guard var payload = try? JSONSerialization.data(withJSONObject: request) else { return }
+        payload.append(10)
+        do {
+            try stdinHandle.write(contentsOf: payload)
+            _ = try readResponseLine()
+            syncedVocabulary = vocabulary
+        } catch {
+            Log.asr.error("Cohere vocabulary sync failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
@@ -147,5 +171,6 @@ package actor CohereTranscriber: Transcriber {
         stdinHandle = nil
         stdoutHandle = nil
         stdoutBuffer = Data()
+        syncedVocabulary = nil
     }
 }

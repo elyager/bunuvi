@@ -8,7 +8,6 @@ struct DictationPanel: View {
     @ObservedObject var updater: UpdaterController
     var onCheckForUpdates: () -> Void = {}
     @State private var page: PanelPage = .home
-    @State private var correctedText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -70,23 +69,24 @@ struct DictationPanel: View {
             Divider()
             switch page {
             case .home:
-                DictationHome(controller: controller) { page = .editor }
-                    .onDisappear { controller.cancelShortcutCapture() }
+                DictationHome(controller: controller) {
+                    controller.cancelShortcutCapture()
+                    page = .words
+                }
+                .onDisappear { controller.cancelShortcutCapture() }
             case .settings:
                 DictationSettings(
                     controller: controller,
                     updater: updater,
-                    dictionary: {
+                    words: {
                         controller.cancelShortcutCapture()
-                        page = .dictionary
+                        page = .words
                     },
                     checkForUpdates: onCheckForUpdates
                 )
-            case .dictionary:
-                Text("Dictionary").font(.headline)
-                CorrectionDictionaryView(dictionary: controller.dictionary)
-            case .editor:
-                DictationEditor(controller: controller, correctedText: $correctedText)
+            case .words:
+                Text("My words").font(.headline)
+                MyWordsView(dictionary: controller.dictionary)
             }
             Divider()
             HStack {
@@ -105,7 +105,6 @@ struct DictationPanel: View {
         .foregroundStyle(Color.bunuviText)
         .background(Color.bunuviSurface)
         .tint(.bunuviAccent)
-        .onReceive(controller.$lastTranscription) { correctedText = $0 }
         .onDisappear {
             page = .home
             controller.cancelShortcutCapture()
@@ -160,11 +159,19 @@ struct DictationPanel: View {
 
 }
 
-private enum PanelPage { case home, settings, dictionary, editor }
+private enum PanelPage { case home, settings, words }
 
 private struct DictationHome: View {
     @ObservedObject var controller: DictationController
-    let edit: () -> Void
+    @ObservedObject var dictionary: CorrectionDictionary
+    @State private var newWord = ""
+    let showWords: () -> Void
+
+    init(controller: DictationController, showWords: @escaping () -> Void) {
+        self.controller = controller
+        self.dictionary = controller.dictionary
+        self.showWords = showWords
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -187,12 +194,24 @@ private struct DictationHome: View {
                                 canCapture: controller.canCaptureShortcut) {
                     controller.captureShortcut(for: .handsFree)
                 }
+                ShortcutControl(title: "Remember word", detail: "Highlight a word in any app",
+                                shortcut: controller.teachWordShortcut.displayName,
+                                isCapturing: controller.shortcutCaptureTarget == .teachWord,
+                                canCapture: controller.canCaptureShortcut) {
+                    controller.captureShortcut(for: .teachWord)
+                }
             }
             .padding(14)
             .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
-            Text("Click a shortcut to change it.")
-                .font(.caption)
-                .foregroundStyle(Color.bunuviSecondaryText)
+            HStack {
+                Text("Click a shortcut to change it.")
+                    .font(.caption)
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                Spacer()
+                Button("Reset") { controller.restoreDefaultShortcuts() }
+                    .controlSize(.mini)
+                    .disabled(!controller.canEditSettings)
+            }
             if controller.shortcutCaptureTarget != nil {
                 HStack {
                     Text("Press your new shortcut.").font(.caption)
@@ -205,24 +224,37 @@ private struct DictationHome: View {
                 Text(error).font(.caption).foregroundStyle(Color.bunuviWarning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button("Reset shortcuts") { controller.restoreDefaultShortcuts() }
-                .controlSize(.small)
-                .disabled(!controller.canEditSettings)
-            if !controller.lastTranscription.isEmpty {
-                Button(action: edit) {
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    TextField("Add a word to remember…", text: $newWord)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout)
+                        .onSubmit { addWord() }
+                    Button("Add") { addWord() }
+                        .controlSize(.small)
+                        .disabled(CorrectionDictionary.cleanWord(newWord).count < 2)
+                }
+                Button(action: showWords) {
                     HStack {
-                        Image(systemName: "square.and.pencil")
-                        Text("Edit last dictation")
+                        Label("My words", systemImage: "text.badge.checkmark")
                         Spacer()
+                        Text("\(dictionary.savedWords.count)")
+                            .foregroundStyle(Color.bunuviSecondaryText)
                         Image(systemName: "chevron.right").font(.caption)
                     }
                     .font(.system(size: 12, weight: .medium))
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private func addWord() {
+        guard dictionary.addVocabulary(newWord) != nil else { return }
+        newWord = ""
     }
 }
 
@@ -259,7 +291,7 @@ private struct ShortcutControl: View {
 private struct DictationSettings: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var updater: UpdaterController
-    let dictionary: () -> Void
+    let words: () -> Void
     let checkForUpdates: () -> Void
 
     var body: some View {
@@ -271,33 +303,13 @@ private struct DictationSettings: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                Picker("Language", selection: $controller.language) {
-                    ForEach(DictationLanguage.allCases) { language in
-                        Text(controller.mode == .live && language == .auto ? "Mixed Spanish / English" : language.displayName).tag(language)
-                    }
-                }
-                if controller.mode == .standard {
-                    Picker("Speech model", selection: $controller.engine) {
-                        Section("Recommended") {
-                            ForEach(Engine.bunuviAvailable.filter { !$0.isLegacy }) { engine in
-                                Text(engine.displayName).tag(engine)
-                            }
-                        }
-                        Section("Legacy") {
-                            ForEach(Engine.bunuviAvailable.filter(\.isLegacy)) { engine in
-                                Text(engine.displayName).tag(engine)
-                            }
-                        }
-                    }
-                } else {
-                    Picker("Speech model", selection: $controller.liveEngine) {
-                        ForEach(LiveEngine.allCases) { engine in
-                            Text(engine.displayName).tag(engine)
-                        }
-                    }
-                    Text(controller.liveEngine.summary(for: controller.language))
-                        .font(.caption)
-                        .foregroundStyle(Color.bunuviSecondaryText)
+                Text(controller.mode == .live
+                     ? "Automatic language & model selection (Cohere 2.0 Nano live)."
+                     : "Automatic language & model selection (Cohere 2.0 Nano + Parakeet Ultra).")
+                    .font(.caption)
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if controller.mode == .live {
                     Text("Press either shortcut to start and stop. If the field refuses an update or focus changes, listening continues and the final text stays in Bunuvi.")
                         .font(.caption)
                         .foregroundStyle(Color.bunuviSecondaryText)
@@ -306,10 +318,13 @@ private struct DictationSettings: View {
             }
             .disabled(!controller.canEditSettings)
             Divider()
-            Button(action: dictionary) {
+            Button(action: words) {
                 HStack {
-                    Label("Dictionary", systemImage: "character.book.closed")
+                    Label("My words", systemImage: "text.badge.checkmark")
                     Spacer()
+                    Text("\(controller.dictionary.savedWords.count)")
+                        .font(.caption)
+                        .foregroundStyle(Color.bunuviSecondaryText)
                     Image(systemName: "chevron.right").font(.caption)
                 }
                 .contentShape(Rectangle())
@@ -336,73 +351,58 @@ private struct DictationSettings: View {
     }
 }
 
-private struct DictationEditor: View {
-    @ObservedObject var controller: DictationController
-    @Binding var correctedText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Last dictation").font(.headline)
-            TextEditor(text: $correctedText)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .frame(height: 140)
-                .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.bunuviBorder))
-                .accessibilityLabel("Last dictation text")
-            Text("Correct the text, then copy it to teach Bunuvi your words.")
-                .font(.caption)
-                .foregroundStyle(Color.bunuviSecondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                controller.dictionary.learn(original: controller.lastTranscription, corrected: correctedText, allowSingleWord: true)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(correctedText, forType: .string)
-            } label: {
-                Label("Copy edited text", systemImage: "doc.on.doc")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(correctedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
-}
-
-private struct CorrectionDictionaryView: View {
+private struct MyWordsView: View {
     @ObservedObject var dictionary: CorrectionDictionary
+    @State private var newWord = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Learn from my corrections", isOn: $dictionary.learnsCorrections)
-                .font(.callout)
-            Text("Small word and phrase edits are remembered locally. Saved rules apply to future dictations.")
+            Text("Words here are boosted during speech recognition.")
                 .font(.caption)
                 .foregroundStyle(Color.bunuviSecondaryText)
-            if dictionary.rules.isEmpty {
-                Text("No learned corrections yet.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                TextField("Add a word or phrase…", text: $newWord)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
+                    .onSubmit { addWord() }
+                Button("Add") { addWord() }
+                    .controlSize(.small)
+                    .disabled(CorrectionDictionary.cleanWord(newWord).count < 2)
+            }
+            if dictionary.savedWords.isEmpty {
+                Text("No saved words yet. Highlight a word in any app and press your Remember Word shortcut, or add one above.")
                     .font(.caption)
                     .foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(dictionary.rules) { rule in
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(dictionary.savedWords, id: \.self) { word in
                             HStack {
-                                Text("\(rule.original) → \(rule.replacement)")
+                                Text(word)
                                     .font(.callout)
                                     .textSelection(.enabled)
                                 Spacer()
-                                Button { dictionary.remove(rule) } label: {
+                                Button { dictionary.removeWord(word) } label: {
                                     Image(systemName: "trash")
                                 }
                                 .buttonStyle(.borderless)
-                                .accessibilityLabel("Forget correction for \(rule.original)")
+                                .accessibilityLabel("Remove \(word)")
                             }
                         }
                     }
                 }
-                .frame(maxHeight: 120)
+                .frame(maxHeight: 160)
             }
+            Divider()
+            Toggle("Auto-save when I fix pasted text", isOn: $dictionary.learnsCorrections)
+                .font(.callout)
         }
+    }
+
+    private func addWord() {
+        guard dictionary.addVocabulary(newWord) != nil else { return }
+        newWord = ""
     }
 }

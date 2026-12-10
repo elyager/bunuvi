@@ -22,6 +22,7 @@ enum BenchmarkWorker {
         let cases: [Case]
         let repetitions: Int
         let startSignal: String?
+        let vocabulary: [String]?
     }
 
     @MainActor
@@ -67,6 +68,9 @@ enum BenchmarkWorker {
                 }
                 let preparation = ContinuousClock.now
                 try await transcriber!.prepare()
+                if let vocabulary = job.vocabulary, !vocabulary.isEmpty {
+                    await transcriber!.updateVocabulary(vocabulary)
+                }
                 let prepareSeconds = seconds(since: preparation)
                 try emit(["type": "prepared", "prepare_seconds": prepareSeconds,
                           "peak_rss_bytes": peakRSS()])

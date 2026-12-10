@@ -13,8 +13,21 @@ final class DictationController: ObservableObject {
         case transcribing
     }
 
+    struct TranscriptionMetadata: Equatable {
+        let modelName: String
+        let detectedLanguage: DetectedLanguage
+
+        var displaySummary: String {
+            if detectedLanguage == .unknown {
+                return modelName
+            }
+            return "\(modelName) · \(detectedLanguage.shortLabel)"
+        }
+    }
+
     @Published var phase: Phase = .loadingModel
     @Published var lastTranscription: String = ""
+    @Published var lastTranscriptionMeta: TranscriptionMetadata?
     @Published var lastError: String?
     @Published private(set) var modelReady = false
     @Published private var storedEngine: Engine
@@ -71,6 +84,12 @@ final class DictationController: ObservableObject {
             hotkey.handsFreeShortcut = handsFreeShortcut
         }
     }
+    @Published var teachWordShortcut: KeyboardShortcut {
+        didSet {
+            defaults.teachWordShortcut = teachWordShortcut
+            hotkey.teachWordShortcut = teachWordShortcut
+        }
+    }
     @Published var shortcutCaptureTarget: ShortcutTarget?
     @Published var shortcutError: String?
     @Published var accessibilityGranted = Permissions.accessibilityGranted()
@@ -85,8 +104,11 @@ final class DictationController: ObservableObject {
     private let hotkey = HotkeyMonitor()
     private let recorder: any DictationAudioRecording
     private let overlay = RecordingOverlay()
-    private var transcribers: [Engine: Transcriber] = [:]
+    private let sharedCohereNano: any Transcriber
+    private let autoTranscriber: AutoTranscriber
+    private var activeLiveModelName = Engine.cohereTranscribe2Nano.shortDisplayName
     private var levelSubscription: AnyCancellable?
+    private var vocabularySubscription: AnyCancellable?
     private var permissionMonitorTask: Task<Void, Never>?
     private var modelPreparationTask: Task<Void, Never>?
     private var liveTranscriber: LiveStreamingTranscriber?
@@ -108,20 +130,26 @@ final class DictationController: ObservableObject {
     enum ShortcutTarget: Equatable {
         case hold
         case handsFree
+        case teachWord
 
         var displayName: String {
             switch self {
             case .hold: return "Hold to Dictate"
             case .handsFree: return "Hands-Free Dictation"
+            case .teachWord: return "Remember Word"
             }
         }
     }
     private enum RecordingMode { case hold, handsFree }
 
     init(defaults: UserDefaults = .standard, recorder: any DictationAudioRecording = AudioRecorder(),
+         autoTranscriber: AutoTranscriber? = nil,
          captureLiveInsertion: @escaping @MainActor () -> LiveTextInsertion? = { LiveTextInsertion() }) {
         self.defaults = defaults
         self.recorder = recorder
+        let nano = CohereTranscriber(variant: .nano)
+        self.sharedCohereNano = nano
+        self.autoTranscriber = autoTranscriber ?? AutoTranscriber(nano: nano, ultra: UltraTranscriber())
         self.captureLiveInsertion = captureLiveInsertion
         let dictionary = CorrectionDictionary(defaults: defaults)
         self.dictionary = dictionary
@@ -132,6 +160,7 @@ final class DictationController: ObservableObject {
         storedMode = defaults.dictationMode
         holdShortcut = defaults.holdShortcut
         handsFreeShortcut = defaults.handsFreeShortcut
+        teachWordShortcut = defaults.teachWordShortcut
     }
 
     func start() {
@@ -140,17 +169,27 @@ final class DictationController: ObservableObject {
         levelSubscription = recorder.levelPublisher.sink { [weak self] level in
             self?.overlay.update(level: level)
         }
+        vocabularySubscription = dictionary.$vocabulary
+            .combineLatest(dictionary.$rules)
+            .sink { [weak self] _, _ in
+                self?.syncVocabularyToEngines()
+            }
         hotkey.holdShortcut = holdShortcut
         hotkey.handsFreeShortcut = handsFreeShortcut
+        hotkey.teachWordShortcut = teachWordShortcut
         hotkey.onHoldPress = { [weak self] in self?.holdShortcutPressed() }
         hotkey.onHoldRelease = { [weak self] in self?.holdShortcutReleased() }
         hotkey.onHandsFreeToggle = { [weak self] in self?.toggleHandsFree() }
+        hotkey.onTeachWord = { [weak self] in self?.teachSelectedWord() }
         hotkey.onShortcutCaptured = { [weak self] shortcut in self?.finishShortcutCapture(shortcut) }
         hotkey.onPaste = { TextInserter.restorePendingClipboardAfterPaste() }
         hotkey.onUserInteraction = { [weak self] in self?.beginLiveInsertionSegment() }
+        correctionMonitor.onLearned = { [weak self] word in
+            self?.overlay.flash("Saved \"\(word)\"")
+        }
         refreshPermissions()
         monitorPermissions()
-        Log.app.info("launch: mic=\(self.microphoneGranted, privacy: .public) accessibility=\(self.accessibilityGranted, privacy: .public) engine=\(self.engine.rawValue, privacy: .public) language=\(self.language.rawValue, privacy: .public)")
+        Log.app.info("launch: mic=\(self.microphoneGranted, privacy: .public) accessibility=\(self.accessibilityGranted, privacy: .public) mode=\(self.mode.rawValue, privacy: .public) routing=auto")
         prepareCurrentEngine()
     }
 
@@ -213,6 +252,7 @@ final class DictationController: ObservableObject {
         cancelShortcutCapture()
         holdShortcut = .rightOption
         handsFreeShortcut = .functionSpace
+        teachWordShortcut = .controlOptionW
     }
 
     private func finishShortcutCapture(_ shortcut: KeyboardShortcut?) {
@@ -223,60 +263,104 @@ final class DictationController: ObservableObject {
             shortcutError = "Shortcuts must include a modifier key."
             return
         }
-        guard target != .handsFree || shortcut.keyCode != nil else {
-            shortcutError = "Hands-free needs a modifier and another key, such as Fn+Space."
+        guard target == .hold || shortcut.keyCode != nil else {
+            shortcutError = "\(target.displayName) needs a modifier and another key."
             return
         }
-        let other = target == .hold ? handsFreeShortcut : holdShortcut
-        guard shortcut != other else {
-            shortcutError = "The two shortcuts must be different."
+        let others: [KeyboardShortcut] = switch target {
+        case .hold: [handsFreeShortcut, teachWordShortcut]
+        case .handsFree: [holdShortcut, teachWordShortcut]
+        case .teachWord: [holdShortcut, handsFreeShortcut]
+        }
+        guard !others.contains(shortcut) else {
+            shortcutError = "Shortcuts must be different."
             return
         }
-        if target == .hold { holdShortcut = shortcut } else { handsFreeShortcut = shortcut }
+        switch target {
+        case .hold: holdShortcut = shortcut
+        case .handsFree: handsFreeShortcut = shortcut
+        case .teachWord: teachWordShortcut = shortcut
+        }
         shortcutError = nil
     }
 
-    private func transcriber(for engine: Engine) -> Transcriber {
-        if let existing = transcribers[engine] { return existing }
-        let created = makeTranscriber(for: engine)
-        transcribers[engine] = created
-        return created
+    /// Reads the highlighted word/phrase from the frontmost app and saves it to My Words.
+    func teachSelectedWord() {
+        guard phase == .idle, shortcutCaptureTarget == nil else { return }
+        Task { @MainActor in
+            guard let raw = await TextInserter.readSelectedText() else {
+                overlay.flash("Highlight a word first")
+                return
+            }
+            let cleaned = CorrectionDictionary.cleanWord(raw)
+            let wordCount = cleaned.split(whereSeparator: \.isWhitespace).count
+            guard cleaned.count >= 2 else {
+                overlay.flash("Highlight a word first")
+                return
+            }
+            guard cleaned.count <= 60, wordCount <= 4 else {
+                overlay.flash("Highlight a word or short phrase")
+                return
+            }
+            if let saved = dictionary.addVocabulary(cleaned) {
+                overlay.flash("Saved \"\(saved)\"")
+            }
+        }
     }
 
-    /// Pre-warm the selected engine so hotkey-release → text is pure inference.
+    /// Pre-warm automatic dictation models so hotkey-release → text is pure inference.
     private func prepareCurrentEngine() {
         guard modelPreparationTask == nil, phase == .idle || phase == .loadingModel else { return }
-        let selectedEngine = engine
-        let selectedLiveEngine = liveEngine
         let selectedMode = mode
-        let selectedLanguage = language
         let previousLiveTranscriber = liveTranscriber
         liveTranscriber = nil
         modelReady = false
         lastError = nil
         phase = .loadingModel
+        let sharedNano = sharedCohereNano
+        let router = autoTranscriber
         modelPreparationTask = Task { [weak self] in
             await previousLiveTranscriber?.cleanup()
             guard let self else { return }
             let failure: String?
             do {
                 if selectedMode == .live {
-                    let streaming = try LiveStreamingTranscriber.make(engine: selectedLiveEngine, language: selectedLanguage)
-                    try await streaming.prepare()
-                    self.liveTranscriber = streaming
+                    let cohereStreaming = LiveStreamingTranscriber(
+                        engine: CohereStreamingTranscriber(language: .auto, transcriber: sharedNano))
+                    do {
+                        try await cohereStreaming.prepare()
+                        self.liveTranscriber = cohereStreaming
+                        self.activeLiveModelName = Engine.cohereTranscribe2Nano.shortDisplayName
+                    } catch {
+                        Log.asr.error("Cohere Nano live streaming unavailable, falling back to Nemotron: \(error.localizedDescription, privacy: .public)")
+                        let fallback = LiveStreamingTranscriber(engine: NemotronStreamingTranscriber())
+                        try await fallback.prepare()
+                        self.liveTranscriber = fallback
+                        self.activeLiveModelName = "Nemotron 3.5"
+                    }
                 } else {
-                    try await self.transcriber(for: selectedEngine).prepare()
+                    try await router.prepare()
                 }
                 failure = nil
             } catch {
                 failure = error.localizedDescription
             }
-            guard self.engine == selectedEngine, self.liveEngine == selectedLiveEngine,
-                  self.mode == selectedMode, self.language == selectedLanguage else { return }
+            guard self.mode == selectedMode else { return }
             self.modelPreparationTask = nil
             self.modelReady = failure == nil
             self.lastError = failure
             self.phase = .idle
+            if failure == nil {
+                self.syncVocabularyToEngines()
+            }
+        }
+    }
+
+    private func syncVocabularyToEngines() {
+        let terms = dictionary.effectiveVocabulary
+        let router = autoTranscriber
+        Task {
+            await router.updateVocabulary(terms)
         }
     }
 
@@ -458,20 +542,27 @@ final class DictationController: ObservableObject {
         let streamingTask = liveTask
         liveTask = nil
 
-        let transcriber = transcriber(for: engine)
-        let language = language
+        let router = autoTranscriber
+        let liveModelName = activeLiveModelName
         Task {
             do {
                 let start = ContinuousClock.now
                 let rawText: String
+                let usedModelName: String
+                let detectedLanguage: DetectedLanguage
                 if let streamingTask {
                     rawText = try await streamingTask.value
+                    usedModelName = liveModelName
+                    detectedLanguage = LanguageDetector.detect(in: rawText)
                 } else {
-                    rawText = try await transcriber.transcribe(samples, language: language)
+                    let outcome = try await router.transcribeAuto(samples)
+                    rawText = outcome.text
+                    usedModelName = outcome.engine.shortDisplayName
+                    detectedLanguage = outcome.detectedLanguage
                 }
                 liveSessionID = nil
                 let text = dictionary.apply(to: rawText)
-                Log.asr.info("transcribed \(text.count, privacy: .public) chars in \(String(describing: ContinuousClock.now - start), privacy: .public)")
+                Log.asr.info("transcribed \(text.count, privacy: .public) chars via \(usedModelName, privacy: .public) (\(detectedLanguage.shortLabel, privacy: .public)) in \(String(describing: ContinuousClock.now - start), privacy: .public)")
                 guard !text.isEmpty else {
                     phase = .idle
                     liveRebindTask?.cancel()
@@ -483,6 +574,7 @@ final class DictationController: ObservableObject {
                     return
                 }
                 lastTranscription = text
+                lastTranscriptionMeta = TranscriptionMetadata(modelName: usedModelName, detectedLanguage: detectedLanguage)
                 lastError = nil
                 if streamingTask != nil {
                     await liveRebindTask?.value
@@ -576,7 +668,13 @@ final class DictationController: ObservableObject {
         liveInsertionGeneration += 1
         liveInsertion?.cancel()
         liveInsertion = nil
-        if !liveTranscription.isEmpty { lastTranscription = liveTranscription }
+        if !liveTranscription.isEmpty {
+            lastTranscription = liveTranscription
+            lastTranscriptionMeta = TranscriptionMetadata(
+                modelName: activeLiveModelName,
+                detectedLanguage: LanguageDetector.detect(in: liveTranscription)
+            )
+        }
         phase = .idle
         lastError = error.localizedDescription
         overlay.flash("Streaming error: \(error.localizedDescription)")

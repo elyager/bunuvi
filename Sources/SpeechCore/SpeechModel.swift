@@ -23,6 +23,15 @@ package enum Engine: String, CaseIterable, Identifiable {
         case .qwen: return "Qwen3-ASR 1.7B (Legacy)"
         }
     }
+
+    package var shortDisplayName: String {
+        switch self {
+        case .cohereTranscribe2: return "Cohere 2.0"
+        case .cohereTranscribe2Nano: return "Cohere 2.0 Nano"
+        case .parakeetUltra: return "Parakeet Ultra"
+        case .qwen: return "Qwen3-ASR 1.7B"
+        }
+    }
 }
 
 package enum DictationLanguage: String, CaseIterable, Identifiable {

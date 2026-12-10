@@ -8,9 +8,26 @@ import CoreML
 package final class ParakeetTranscriber: Transcriber {
     private var manager: AsrManager?
     private let modelDirectory: URL
+    private let rescorerLock = NSLock()
+    private var vocabularyTerms: [String] = []
+    private var rescorer = ConfidenceVocabularyRescorer(terms: [])
 
     package init(modelDirectory: URL) {
         self.modelDirectory = modelDirectory
+    }
+
+    package func updateVocabulary(_ terms: [String]) async {
+        rescorerLock.lock()
+        defer { rescorerLock.unlock() }
+        guard terms != vocabularyTerms else { return }
+        vocabularyTerms = terms
+        rescorer = ConfidenceVocabularyRescorer(terms: terms)
+    }
+
+    private func currentRescorer() -> ConfidenceVocabularyRescorer {
+        rescorerLock.lock()
+        defer { rescorerLock.unlock() }
+        return rescorer
     }
 
     package func prepare() async throws {
@@ -54,6 +71,9 @@ package final class ParakeetTranscriber: Transcriber {
         case .es: .spanish
         }
         let result = try await manager.transcribe(samples, decoderState: &decoderState, language: hint)
-        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawText = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeRescorer = currentRescorer()
+        guard !activeRescorer.isEmpty else { return rawText }
+        return activeRescorer.rescore(text: rawText, tokenTimings: result.tokenTimings)
     }
 }

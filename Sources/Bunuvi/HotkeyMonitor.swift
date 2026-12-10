@@ -7,18 +7,21 @@ final class HotkeyMonitor {
     var onHoldPress: () -> Void = {}
     var onHoldRelease: () -> Void = {}
     var onHandsFreeToggle: () -> Void = {}
+    var onTeachWord: () -> Void = {}
     var onShortcutCaptured: (KeyboardShortcut?) -> Void = { _ in }
     var onPaste: () -> Void = {}
     var onUserInteraction: () -> Void = {}
 
     var holdShortcut: KeyboardShortcut = .rightOption
     var handsFreeShortcut: KeyboardShortcut = .functionSpace
+    var teachWordShortcut: KeyboardShortcut = .controlOptionW
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var pressedModifiers: Set<UInt16> = []
     private var holdIsActive = false
     private var handsFreeIsActive = false
+    private var teachWordIsActive = false
     private var suppressedKeyCodes: Set<UInt16> = []
     private var isCapturing = false
     private var capturedModifiers: Set<UInt16> = []
@@ -68,6 +71,7 @@ final class HotkeyMonitor {
         pressedModifiers.removeAll()
         holdIsActive = false
         handsFreeIsActive = false
+        teachWordIsActive = false
         suppressedKeyCodes.removeAll()
         isCapturing = false
     }
@@ -113,6 +117,7 @@ final class HotkeyMonitor {
 
         if type == .keyUp, suppressedKeyCodes.remove(keyCode) != nil {
             if handsFreeShortcut.keyCode == keyCode { handsFreeIsActive = false }
+            if teachWordShortcut.keyCode == keyCode { teachWordIsActive = false }
             if holdShortcut.keyCode == keyCode, holdIsActive {
                 holdIsActive = false
                 DispatchQueue.main.async { self.onHoldRelease() }
@@ -122,10 +127,15 @@ final class HotkeyMonitor {
 
         let isHoldTrigger = holdShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
         let isHandsFreeTrigger = handsFreeShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
+        let isTeachWordTrigger = teachWordShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
 
         if type == .keyDown {
-            if !isHoldTrigger && !isHandsFreeTrigger { onUserInteraction() }
-            if isHoldTrigger || isHandsFreeTrigger { suppressedKeyCodes.insert(keyCode) }
+            if !isHoldTrigger && !isHandsFreeTrigger && !isTeachWordTrigger { onUserInteraction() }
+            if isHoldTrigger || isHandsFreeTrigger || isTeachWordTrigger { suppressedKeyCodes.insert(keyCode) }
+            if isTeachWordTrigger, !teachWordIsActive {
+                teachWordIsActive = true
+                DispatchQueue.main.async { self.onTeachWord() }
+            }
             if isHandsFreeTrigger, !handsFreeIsActive {
                 handsFreeIsActive = true
                 DispatchQueue.main.async { self.onHandsFreeToggle() }
@@ -136,12 +146,13 @@ final class HotkeyMonitor {
             }
         } else {
             if handsFreeShortcut.keyCode == keyCode { handsFreeIsActive = false }
+            if teachWordShortcut.keyCode == keyCode { teachWordIsActive = false }
             if holdShortcut.keyCode == keyCode, holdIsActive {
                 holdIsActive = false
                 DispatchQueue.main.async { self.onHoldRelease() }
             }
         }
-        return isHoldTrigger || isHandsFreeTrigger
+        return isHoldTrigger || isHandsFreeTrigger || isTeachWordTrigger
     }
 
     private func updateHoldState() {

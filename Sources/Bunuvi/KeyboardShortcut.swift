@@ -7,6 +7,7 @@ struct KeyboardShortcut: Codable, Equatable {
 
     static let rightOption = KeyboardShortcut(modifierKeyCodes: [61], keyCode: nil)
     static let functionSpace = KeyboardShortcut(modifierKeyCodes: [63], keyCode: 49)
+    static let controlOptionW = KeyboardShortcut(modifierKeyCodes: [59, 58], keyCode: 13)
 
     var isValid: Bool { !modifierKeyCodes.isEmpty }
 

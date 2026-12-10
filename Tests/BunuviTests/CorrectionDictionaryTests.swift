@@ -1,3 +1,4 @@
+import FluidAudio
 @testable import SpeechCore
 import XCTest
 import AppKit
@@ -77,6 +78,65 @@ final class CorrectionDictionaryTests: XCTestCase {
             XCTAssertEqual(dictionary.apply(to: "Call Jager."), "Call Yager.")
             XCTAssertFalse(CorrectionDictionary(defaults: defaults).learnsCorrections)
         }
+    }
+
+    func testManualVocabularyPersistsAndMergesWithLearnedTargets() async throws {
+        try withDictionary { dictionary, defaults in
+            dictionary.addVocabulary("Bunuvi")
+            dictionary.addVocabulary("SwiftUI")
+            dictionary.addVocabulary("bunuvi") // Replaces case-insensitively without duplicating
+            dictionary.learn(original: "Please ask Jager today", corrected: "Please ask Yager today")
+            dictionary.learn(original: "Please open swiftui today", corrected: "Please open SwiftUI today")
+
+            XCTAssertEqual(dictionary.vocabulary, ["SwiftUI", "bunuvi"])
+            XCTAssertEqual(dictionary.effectiveVocabulary, ["SwiftUI", "bunuvi", "Yager"])
+
+            let restored = CorrectionDictionary(defaults: defaults)
+            XCTAssertEqual(restored.vocabulary, ["SwiftUI", "bunuvi"])
+            XCTAssertEqual(restored.savedWords, ["SwiftUI", "bunuvi", "Yager"])
+            restored.removeWord("Yager")
+            XCTAssertEqual(restored.savedWords, ["SwiftUI", "bunuvi"])
+            XCTAssertTrue(restored.rules.allSatisfy { $0.replacement != "Yager" })
+            restored.removeWord("BUNUVI")
+            XCTAssertEqual(restored.vocabulary, ["SwiftUI"])
+            XCTAssertEqual(CorrectionDictionary.cleanWord("  \"Bunuvi,\" "), "Bunuvi")
+        }
+    }
+
+    func testConfidenceVocabularyRescorerFixesSplitAccentsAndLowConfidenceMatches() async throws {
+        let rescorer = ConfidenceVocabularyRescorer(terms: [
+            "déjà vu", "SwiftUI", "ChatGPT", "Bunuvi", "Yager"
+        ])
+        // Split compounds and accents
+        XCTAssertEqual(
+            rescorer.rescore(text: "Expresiones como Deja Vu, Swift UI y chat GPT.", tokenTimings: nil),
+            "Expresiones como déjà vu, SwiftUI y ChatGPT."
+        )
+
+        // Low-confidence fuzzy snap vs high-confidence protection
+        let timings = [
+            TokenTiming(token: "▁Open", tokenId: 1, startTime: 0.0, endTime: 0.2, confidence: 0.99),
+            TokenTiming(token: "▁Bon", tokenId: 2, startTime: 0.2, endTime: 0.3, confidence: 0.62),
+            TokenTiming(token: "ovi", tokenId: 3, startTime: 0.3, endTime: 0.5, confidence: 0.58),
+            TokenTiming(token: "▁for", tokenId: 4, startTime: 0.5, endTime: 0.6, confidence: 0.99),
+            TokenTiming(token: "▁Jager", tokenId: 5, startTime: 0.6, endTime: 0.9, confidence: 0.71),
+        ]
+        XCTAssertEqual(
+            rescorer.rescore(text: "Open Bonovi for Jager.", tokenTimings: timings),
+            "Open Bunuvi for Yager."
+        )
+
+        // High-confidence common word and punctuation boundaries should NOT be overwritten
+        let highConfTimings = [
+            TokenTiming(token: "▁JavaScript.", tokenId: 1, startTime: 0.0, endTime: 0.2, confidence: 0.99),
+            TokenTiming(token: "▁Lo", tokenId: 2, startTime: 0.2, endTime: 0.3, confidence: 0.99),
+            TokenTiming(token: "▁code", tokenId: 3, startTime: 0.3, endTime: 0.5, confidence: 0.99),
+        ]
+        let guardedRescorer = ConfidenceVocabularyRescorer(terms: ["JavaScript", "Codex", "Combine"])
+        XCTAssertEqual(
+            guardedRescorer.rescore(text: "JavaScript. Lo code.", tokenTimings: highConfTimings),
+            "JavaScript. Lo code."
+        )
     }
 
     private func withDictionary(_ body: (CorrectionDictionary, UserDefaults) throws -> Void) throws {

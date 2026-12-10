@@ -5,6 +5,12 @@ package protocol Transcriber: AnyObject {
     func prepare() async throws
     /// Transcribes 16kHz mono Float32 samples.
     func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String
+    /// Updates custom vocabulary terms used for decoder-time biasing or rescoring.
+    func updateVocabulary(_ terms: [String]) async
+}
+
+package extension Transcriber {
+    func updateVocabulary(_ terms: [String]) async {}
 }
 
 package enum TranscriberError: LocalizedError {

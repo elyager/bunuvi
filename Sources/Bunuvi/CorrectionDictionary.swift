@@ -11,6 +11,7 @@ struct CorrectionRule: Codable, Equatable, Identifiable {
 @MainActor
 final class CorrectionDictionary: ObservableObject {
     @Published private(set) var rules: [CorrectionRule]
+    @Published private(set) var vocabulary: [String]
     @Published var learnsCorrections: Bool {
         didSet { defaults.set(learnsCorrections, forKey: "learnsCorrections") }
     }
@@ -20,13 +21,70 @@ final class CorrectionDictionary: ObservableObject {
         self.defaults = defaults
         rules = defaults.data(forKey: "correctionRules")
             .flatMap { try? JSONDecoder().decode([CorrectionRule].self, from: $0) } ?? []
+        vocabulary = defaults.stringArray(forKey: "customVocabulary") ?? []
         learnsCorrections = defaults.object(forKey: "learnsCorrections") as? Bool ?? true
     }
 
-    func learn(original: String, corrected: String, allowSingleWord: Bool = false) {
+    /// Combined deduplicated list of manually added vocabulary terms and learned correction targets,
+    /// fed into the speech engines for decoder-time boosting and rescoring.
+    var effectiveVocabulary: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for term in vocabulary + rules.map(\.replacement) {
+            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    /// Unified user-facing list of remembered words (newest first).
+    var savedWords: [String] {
+        effectiveVocabulary
+    }
+
+    @discardableResult
+    func addVocabulary(_ term: String) -> String? {
+        let trimmed = Self.cleanWord(term)
+        guard trimmed.count >= 2 else { return nil }
+        let key = trimmed.lowercased()
+        vocabulary.removeAll { $0.lowercased() == key }
+        vocabulary.append(trimmed)
+        defaults.set(vocabulary, forKey: "customVocabulary")
+        return trimmed
+    }
+
+    func removeVocabulary(_ term: String) {
+        let key = term.lowercased()
+        vocabulary.removeAll { $0.lowercased() == key }
+        defaults.set(vocabulary, forKey: "customVocabulary")
+    }
+
+    /// Removes a word from both manual vocabulary and any learned correction rules targeting it.
+    func removeWord(_ word: String) {
+        let key = word.lowercased()
+        vocabulary.removeAll { $0.lowercased() == key }
+        defaults.set(vocabulary, forKey: "customVocabulary")
+        let previousCount = rules.count
+        rules.removeAll { $0.replacement.lowercased() == key }
+        if rules.count != previousCount {
+            save()
+        }
+    }
+
+    nonisolated static func cleanWord(_ raw: String) -> String {
+        let trimChars = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        return raw.trimmingCharacters(in: trimChars)
+    }
+
+    @discardableResult
+    func learn(original: String, corrected: String, allowSingleWord: Bool = false) -> String? {
         guard learnsCorrections,
-              let rule = Self.inferCorrection(original: original, corrected: corrected, allowSingleWord: allowSingleWord) else { return }
-        guard !rules.contains(rule) else { return }
+              let rule = Self.inferCorrection(original: original, corrected: corrected, allowSingleWord: allowSingleWord) else { return nil }
+        guard !rules.contains(rule) else { return nil }
         // If the user corrects a previously learned output, update its source
         // rule too, without requiring cascading replacements at insertion time.
         for index in rules.indices where rules[index].replacement.caseInsensitiveCompare(rule.original) == .orderedSame {
@@ -35,6 +93,7 @@ final class CorrectionDictionary: ObservableObject {
         rules.removeAll { $0.id == rule.id }
         rules.append(rule)
         save()
+        return rule.replacement
     }
 
     func remove(_ rule: CorrectionRule) {

@@ -143,7 +143,10 @@ def run_model(model, cases, args, output):
     directory = output / model['id']
     directory.mkdir()
     job_path = directory / 'job.json'
-    job_path.write_text(json.dumps(dict(model=model, cases=cases, repetitions=args.repetitions), indent=2))
+    job_payload = dict(model=model, cases=cases, repetitions=args.repetitions)
+    if getattr(args, 'resolved_vocabulary', None):
+        job_payload['vocabulary'] = args.resolved_vocabulary
+    job_path.write_text(json.dumps(job_payload, indent=2))
     started = time.perf_counter()
     status = dict(model=model['id'], status='ok')
     command = [str(args.binary)]
@@ -301,6 +304,8 @@ def main():
     parser.add_argument('--stress', action='store_true', help='Add x2/x4 recordings and 5s/30s silence')
     parser.add_argument('--paste-results', type=Path, help='Attach JSON from a separate controlled paste probe')
     parser.add_argument('--prepare-only', action='store_true', help='Download/load selected models without inference')
+    parser.add_argument('--vocabulary', help='Comma-separated custom vocabulary terms (or @path to newline-separated file)')
+    parser.add_argument('--vocabulary-from-suite', action='store_true', help='Use target terms from the suite as custom vocabulary')
     args = parser.parse_args()
     if args.jobs < 1 or args.repetitions < 1 or args.timeout <= 0:
         parser.error('jobs, repetitions and timeout must be positive')
@@ -329,6 +334,22 @@ def main():
     if not args.binary.is_file():
         parser.error('Missing native binary; run make model-lab first')
     cases, metadata = ([], {}) if args.prepare_only else prepare_cases(suite, args.suite.parent, args.stress)
+    vocab_terms = []
+    if args.vocabulary_from_suite:
+        for sample in suite['samples']:
+            for term in sample.get('terms', []):
+                if term not in vocab_terms:
+                    vocab_terms.append(term)
+    if args.vocabulary:
+        if args.vocabulary.startswith('@'):
+            raw_terms = Path(args.vocabulary[1:]).read_text().splitlines()
+        else:
+            raw_terms = args.vocabulary.split(',')
+        for raw in raw_terms:
+            term = raw.strip()
+            if term and term not in vocab_terms:
+                vocab_terms.append(term)
+    args.resolved_vocabulary = vocab_terms
     if len({c['id'] for c in cases}) != len(cases):
         parser.error('Duplicate case IDs')
     output = (args.output or Path('/tmp') / ('bunuvi-bench-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))).resolve()

@@ -1,5 +1,6 @@
 APP      := Bunuvi
-SIGNING_IDENTITY ?= -
+AUTO_SIGNING_IDENTITY := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p; s/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)
+SIGNING_IDENTITY ?= $(if $(AUTO_SIGNING_IDENTITY),$(AUTO_SIGNING_IDENTITY),-)
 RELEASE_SIGNING_IDENTITY ?=
 BUILDDIR := .build/release
 XCODE_PRODUCTS := .build/xcode/Build/Products/Release
@@ -28,7 +29,7 @@ bundle: build
 	cp -R $(BUILDDIR)/*.bundle $(BUNDLE)/Contents/Resources/
 	ditto $(SPARKLE_FRAMEWORK) $(BUNDLE)/Contents/Frameworks/Sparkle.framework
 	install_name_tool -add_rpath @executable_path/../Frameworks $(BUNDLE)/Contents/MacOS/$(APP) 2>/dev/null || true
-	codesign --force --timestamp=none --sign "$(SIGNING_IDENTITY)" "$(BUNDLE)"
+	codesign --force --timestamp=none --entitlements Resources/Bunuvi.entitlements --sign "$(SIGNING_IDENTITY)" "$(BUNDLE)"
 
 .PHONY: dmg release release-beta check-release-signing
 check-release-signing:

@@ -32,6 +32,7 @@ enum MLXAudioBenchmarkWorker {
         var payload: [String: Any] = ["model": ["id": job.model.id, "engine": job.model.engine],
                                       "repetitions": job.repetitions]
         if let signal = job.startSignal { payload["startSignal"] = signal }
+        if let vocabulary = job.vocabulary, !vocabulary.isEmpty { payload["vocabulary"] = vocabulary }
         payload["cases"] = job.cases.enumerated().map { index, test -> [String: Any] in
             var record: [String: Any] = ["id": test.id, "language": test.language]
             do {

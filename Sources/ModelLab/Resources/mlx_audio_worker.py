@@ -1,6 +1,7 @@
 """Isolated mlx-audio STT worker, using the same JSONL protocol as BenchmarkWorker."""
 import argparse
 import hashlib
+import importlib.util
 from importlib.metadata import version
 import json
 import os
@@ -33,8 +34,31 @@ def wait_for_signal(path):
         time.sleep(0.01)
 
 
-def transcribe_samples(engine, model, samples, language, mx):
+def load_cohere_bias_module():
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[3] / 'Bunuvi_SpeechCore.bundle' / 'Contents' / 'Resources' / 'cohere_server.py',
+        here.parents[3] / 'SpeechCore_SpeechCore.bundle' / 'Contents' / 'Resources' / 'cohere_server.py',
+        here.parents[1] / 'Bunuvi_SpeechCore.bundle' / 'cohere_server.py',
+        here.parents[1] / 'SpeechCore_SpeechCore.bundle' / 'cohere_server.py',
+        here.parents[2] / 'SpeechCore' / 'Resources' / 'cohere_server.py',
+        here.parents[3] / 'Sources' / 'SpeechCore' / 'Resources' / 'cohere_server.py',
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location('bunuvi_cohere_server', candidate)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise FileNotFoundError(f'cohere_server.py not found near {here}')
+
+
+def transcribe_samples(engine, model, samples, language, mx, np=None, biaser=None, cohere_mod=None):
     if engine in ('cohereTranscribe2', 'cohereTranscribe2Nano'):
+        if biaser is not None and biaser.is_active and cohere_mod is not None:
+            text = cohere_mod.transcribe_with_bias(model, samples, language, biaser, mx, np, max_tokens=1024)
+            return text, language
         result = model.generate(
             samples,
             language=language,
@@ -48,6 +72,12 @@ def transcribe_samples(engine, model, samples, language, mx):
 
 def run(job, output, model, np, mx, prepare_seconds, runtime):
     engine = job['model']['engine']
+    vocabulary = job.get('vocabulary') or []
+    cohere_mod = load_cohere_bias_module() if vocabulary else None
+    biaser = None
+    if vocabulary and cohere_mod is not None and engine in ('cohereTranscribe2', 'cohereTranscribe2Nano'):
+        biaser = cohere_mod.VocabularyBiaser(model._tokenizer, mx, np)
+        biaser.set_vocabulary(vocabulary)
 
     def emit(record):
         record['model'] = job['model']['id']
@@ -75,7 +105,8 @@ def run(job, output, model, np, mx, prepare_seconds, runtime):
                     wait_for_signal(f'{signal}-{iteration}')
                 start = time.perf_counter()
                 text, effective_language = transcribe_samples(
-                    engine, model, samples, case['language'], mx
+                    engine, model, samples, case['language'], mx,
+                    np=np, biaser=biaser, cohere_mod=cohere_mod
                 )
                 elapsed = time.perf_counter() - start
                 if mx is not None and hasattr(mx, 'clear_cache'):

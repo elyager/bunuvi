@@ -6,6 +6,7 @@ import AppKit
 /// web apps alike. Requires Accessibility permission to post the key event.
 enum TextInserter {
     static let liveEventTag: Int64 = 0x4D55524D5552
+    private static let cKeyCode: CGKeyCode = 8
     private static let vKeyCode: CGKeyCode = 9
     private static var pendingClipboard: (items: [NSPasteboardItem], changeCount: Int)?
 
@@ -187,6 +188,40 @@ enum TextInserter {
             event?.setIntegerValueField(.eventSourceUserData, value: liveEventTag)
             event?.post(tap: .cghidEventTap)
         }
+    }
+
+    /// Reads the currently highlighted text from the frontmost app.
+    /// Prefers Accessibility (`kAXSelectedTextAttribute`), falling back to a
+    /// brief tagged ⌘C + clipboard restore so it works in Electron, web, and terminal apps.
+    @MainActor
+    static func readSelectedText() async -> String? {
+        if let focused = focusedElement() {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &value) == .success,
+               let selected = value as? String,
+               !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return selected
+            }
+        }
+
+        let pasteboard = NSPasteboard.general
+        let savedItems = copyItems(from: pasteboard)
+        let beforeCount = pasteboard.changeCount
+        defer {
+            if pasteboard.changeCount != beforeCount {
+                pasteboard.clearContents()
+                if !savedItems.isEmpty { pasteboard.writeObjects(savedItems) }
+            }
+        }
+        liveKey(cKeyCode, flags: .maskCommand)
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .milliseconds(250) {
+            if pasteboard.changeCount != beforeCount {
+                return pasteboard.string(forType: .string)
+            }
+            do { try await Task.sleep(for: .milliseconds(15)) } catch { return nil }
+        }
+        return nil
     }
 
     private static func paste(tag: Int64 = 0) {

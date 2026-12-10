@@ -8,6 +8,7 @@ package actor UltraTranscriber: Transcriber {
         ModelStorage.directory.appendingPathComponent("parakeet-ultra-\(revision)", isDirectory: true)
     }
     private var transcriber: ParakeetTranscriber?
+    private var vocabulary: [String] = []
 
     package func prepare() async throws {
         guard transcriber == nil else { return }
@@ -38,6 +39,9 @@ package actor UltraTranscriber: Transcriber {
             guard transcriber == nil else { return }
             let model = ParakeetTranscriber(modelDirectory: directory)
             try await model.prepare()
+            if !vocabulary.isEmpty {
+                await model.updateVocabulary(vocabulary)
+            }
             transcriber = model
         } catch let error as TranscriberError {
             throw error
@@ -51,5 +55,12 @@ package actor UltraTranscriber: Transcriber {
             throw TranscriberError.modelLoadFailed("Ultra not prepared")
         }
         return try await transcriber.transcribe(samples, language: language)
+    }
+
+    package func updateVocabulary(_ terms: [String]) async {
+        vocabulary = terms
+        if let transcriber {
+            await transcriber.updateVocabulary(terms)
+        }
     }
 }

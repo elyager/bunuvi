@@ -42,6 +42,7 @@ enum SettingsKeys {
     static let language = "language"
     static let holdShortcut = "holdShortcut"
     static let handsFreeShortcut = "handsFreeShortcut"
+    static let teachWordShortcut = "teachWordShortcut"
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
     static let includesBetaUpdates = "includesBetaUpdates"
 }
@@ -85,6 +86,11 @@ extension UserDefaults {
     var handsFreeShortcut: KeyboardShortcut {
         get { shortcut(forKey: SettingsKeys.handsFreeShortcut) ?? .functionSpace }
         set { setShortcut(newValue, forKey: SettingsKeys.handsFreeShortcut) }
+    }
+
+    var teachWordShortcut: KeyboardShortcut {
+        get { shortcut(forKey: SettingsKeys.teachWordShortcut) ?? .controlOptionW }
+        set { setShortcut(newValue, forKey: SettingsKeys.teachWordShortcut) }
     }
 
     var hasCompletedOnboarding: Bool {

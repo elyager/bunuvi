@@ -52,6 +52,7 @@ final class CorrectionMonitor {
     }
 
     private let dictionary: CorrectionDictionary
+    var onLearned: ((String) -> Void)?
     private var task: Task<Void, Never>?
     private var original = ""
     private var destination: Destination?
@@ -64,8 +65,9 @@ final class CorrectionMonitor {
     init(dictionary: CorrectionDictionary) { self.dictionary = dictionary }
 
     func stop() {
-        if verifiedInsertion, let text = destination?.insertedText() {
-            dictionary.learn(original: original, corrected: text, allowSingleWord: true)
+        if verifiedInsertion, let text = destination?.insertedText(),
+           let learned = dictionary.learn(original: original, corrected: text, allowSingleWord: true) {
+            onLearned?(learned)
         }
         task?.cancel()
         task = nil
@@ -101,7 +103,9 @@ final class CorrectionMonitor {
                         self.lastCandidate = candidate
                         self.stableSince = Date()
                     } else if Date().timeIntervalSince(self.stableSince) >= 3 {
-                        self.dictionary.learn(original: self.original, corrected: candidate, allowSingleWord: true)
+                        if let learned = self.dictionary.learn(original: self.original, corrected: candidate, allowSingleWord: true) {
+                            self.onLearned?(learned)
+                        }
                     }
                 }
                 let pasteboard = NSPasteboard.general
@@ -109,8 +113,9 @@ final class CorrectionMonitor {
                 if pasteboard.changeCount != self.clipboardCount {
                     self.clipboardCount = pasteboard.changeCount
                     if NSWorkspace.shared.frontmostApplication?.processIdentifier == self.applicationPID,
-                       let copied = pasteboard.string(forType: .string) {
-                        self.dictionary.learn(original: self.original, corrected: copied)
+                       let copied = pasteboard.string(forType: .string),
+                       let learned = self.dictionary.learn(original: self.original, corrected: copied) {
+                        self.onLearned?(learned)
                     }
                 }
             }
