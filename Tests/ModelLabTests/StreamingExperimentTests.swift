@@ -35,6 +35,13 @@ final class StreamingExperimentTests: XCTestCase {
         XCTAssertThrowsError(try StreamingExperiment.Options(arguments: ["--lang", "auto"], backend: .apple))
         XCTAssertEqual(try StreamingExperiment.Options(arguments: [], backend: .nemotron).language, "auto")
         XCTAssertThrowsError(try StreamingExperiment.Options(arguments: ["--lang", "es"], backend: .nemotron))
+        XCTAssertEqual(try StreamingExperiment.Options(arguments: [], backend: .cohereNano).language, "auto")
+        let cohereOptions = try StreamingExperiment.Options(
+            arguments: ["--lang", "es", "--chunk-seconds", "1.5"], backend: .cohereNano)
+        XCTAssertEqual(cohereOptions.language, "es")
+        XCTAssertEqual(cohereOptions.chunkSeconds, 1.5)
+        XCTAssertThrowsError(try StreamingExperiment.Options(arguments: ["--strategy", "prefix"], backend: .cohereNano))
+        XCTAssertThrowsError(try StreamingExperiment.Options(arguments: ["--chunk-seconds", "0"], backend: .cohereNano))
     }
 
     @MainActor

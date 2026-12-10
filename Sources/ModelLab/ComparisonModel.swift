@@ -5,12 +5,12 @@ import Foundation
 enum ComparisonModel: String, CaseIterable, Identifiable {
     case cohereTranscribe2, cohereTranscribe2Nano
     case parakeetUltra, qwen, phonon25
-    case streamAppleEnglish, streamAppleSpanish, streamNemotron
+    case streamCohereNano, streamAppleEnglish, streamAppleSpanish, streamNemotron
 
     var id: String { rawValue }
     var isStreaming: Bool {
         switch self {
-        case .streamAppleEnglish, .streamAppleSpanish, .streamNemotron: return true
+        case .streamCohereNano, .streamAppleEnglish, .streamAppleSpanish, .streamNemotron: return true
         default: return false
         }
     }
@@ -22,6 +22,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
         if let batch = Engine(rawValue: rawValue) { return batch.displayName }
         switch self {
         case .phonon25: return "Phonon-2.5 (Legacy)"
+        case .streamCohereNano: return "Cohere 2.0 Nano · Live"
         case .streamAppleEnglish: return "Apple Speech · Live English"
         case .streamAppleSpanish: return "Apple Speech · Live Español"
         case .streamNemotron: return "Nemotron 3.5 · Live"
@@ -33,6 +34,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
         case .phonon25: return "Legacy · automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
         case .cohereTranscribe2: return "2B multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
         case .cohereTranscribe2Nano: return "450M multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
+        case .streamCohereNano: return "Rolling-prefix live streaming · supports auto/en/es hints · run make setup-mlx-audio once."
         case .streamAppleEnglish: return "Fixed English locale · macOS 26+ · Apple-managed speech assets."
         case .streamAppleSpanish: return "Fixed Mexican Spanish locale · macOS 26+ · Apple-managed speech assets."
         case .streamNemotron: return "Automatic / mixed language · same adapter as Bunuvi’s mixed-language live dictation."
@@ -47,8 +49,9 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
         return true
     }
 
-    func makeStreamingEngine() throws -> any StreamingTranscriber {
+    func makeStreamingEngine(language: DictationLanguage = .auto) throws -> any StreamingTranscriber {
         switch self {
+        case .streamCohereNano: return CohereStreamingTranscriber(language: language)
         case .streamNemotron: return NemotronStreamingTranscriber()
         case .streamAppleEnglish, .streamAppleSpanish:
             guard #available(macOS 26, *) else {

@@ -96,9 +96,10 @@ private struct ComparisonSetup: View {
                             Text("Individual only").tag("Individual")
                             Text("Simultaneous only").tag("Simultaneous")
                         }
-                        Picker("Batch language", selection: $controller.language) {
+                        Picker("Language", selection: $controller.language) {
                             ForEach(DictationLanguage.allCases) { Text($0.displayName).tag($0) }
-                        }.disabled(controller.first.isStreaming && controller.second.isStreaming)
+                        }.disabled(controller.first.isStreaming && controller.second.isStreaming
+                            && controller.first != .streamCohereNano && controller.second != .streamCohereNano)
                     }
                     if controller.first.isStreaming || controller.second.isStreaming {
                         Text("Streaming tests replay the saved recording at speaking speed and display partial text while running. Each streaming pass takes at least the recording’s duration.")

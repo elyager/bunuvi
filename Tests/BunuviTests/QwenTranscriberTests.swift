@@ -17,13 +17,13 @@ final class QwenTranscriberTests: XCTestCase {
         }
     }
 
-    func testSavedQwenSelectionAndExistingDefault() throws {
+    func testSavedQwenSelectionFallsBackInBunuviWhileFactoryRemainsAvailable() throws {
         let name = "QwenSettingsTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         XCTAssertEqual(defaults.engine, .parakeetUltra)
         defaults.engine = .qwen
-        XCTAssertEqual(defaults.engine, .qwen)
-        XCTAssertTrue(makeTranscriber(for: defaults.engine) is QwenTranscriber)
+        XCTAssertEqual(defaults.engine, .parakeetUltra)
+        XCTAssertTrue(makeTranscriber(for: .qwen) is QwenTranscriber)
     }
 }

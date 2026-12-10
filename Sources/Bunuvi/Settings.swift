@@ -9,13 +9,51 @@ enum DictationMode: String, CaseIterable, Identifiable {
     var displayName: String { self == .live ? "Live streaming" : "After recording" }
 }
 
+enum LiveEngine: String, CaseIterable, Identifiable {
+    case cohereTranscribe2Nano
+    case native
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .cohereTranscribe2Nano: return "Cohere 2.0 Nano (8-bit)"
+        case .native: return "Apple Speech / Nemotron 3.5"
+        }
+    }
+
+    func summary(for language: DictationLanguage) -> String {
+        switch self {
+        case .cohereTranscribe2Nano:
+            let lang = language == .auto ? "Mixed Spanish / English" : language.displayName
+            return "Cohere 2.0 Nano (8-bit) · \(lang)"
+        case .native:
+            return language == .auto
+                ? "Nemotron 3.5 · Mixed Spanish / English"
+                : "Apple SpeechTranscriber · \(language.displayName)"
+        }
+    }
+}
+
 enum SettingsKeys {
     static let dictationMode = "dictationMode"
     static let engine = "engine"
+    static let liveEngine = "liveEngine"
     static let language = "language"
     static let holdShortcut = "holdShortcut"
     static let handsFreeShortcut = "handsFreeShortcut"
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
+    static let includesBetaUpdates = "includesBetaUpdates"
+}
+
+extension Engine {
+    static let bunuviAvailable: [Engine] = [.cohereTranscribe2Nano, .parakeetUltra]
+
+    static func resolvedForBunuvi(_ engine: Engine?) -> Engine {
+        guard let engine else { return .parakeetUltra }
+        if bunuviAvailable.contains(engine) { return engine }
+        return engine == .cohereTranscribe2 ? .cohereTranscribe2Nano : .parakeetUltra
+    }
 }
 
 extension UserDefaults {
@@ -25,8 +63,13 @@ extension UserDefaults {
     }
 
     var engine: Engine {
-        get { Engine(rawValue: string(forKey: SettingsKeys.engine) ?? "") ?? .parakeetUltra }
-        set { set(newValue.rawValue, forKey: SettingsKeys.engine) }
+        get { Engine.resolvedForBunuvi(Engine(rawValue: string(forKey: SettingsKeys.engine) ?? "")) }
+        set { set(Engine.resolvedForBunuvi(newValue).rawValue, forKey: SettingsKeys.engine) }
+    }
+
+    var liveEngine: LiveEngine {
+        get { LiveEngine(rawValue: string(forKey: SettingsKeys.liveEngine) ?? "") ?? .native }
+        set { set(newValue.rawValue, forKey: SettingsKeys.liveEngine) }
     }
 
     var language: DictationLanguage {
@@ -47,6 +90,21 @@ extension UserDefaults {
     var hasCompletedOnboarding: Bool {
         get { bool(forKey: SettingsKeys.hasCompletedOnboarding) }
         set { set(newValue, forKey: SettingsKeys.hasCompletedOnboarding) }
+    }
+
+    var includesBetaUpdates: Bool {
+        get {
+            if object(forKey: SettingsKeys.includesBetaUpdates) != nil {
+                return bool(forKey: SettingsKeys.includesBetaUpdates)
+            }
+            let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            return Self.isPrereleaseVersion(shortVersion)
+        }
+        set { set(newValue, forKey: SettingsKeys.includesBetaUpdates) }
+    }
+
+    static func isPrereleaseVersion(_ version: String) -> Bool {
+        version.contains("-")
     }
 
     private func shortcut(forKey key: String) -> KeyboardShortcut? {

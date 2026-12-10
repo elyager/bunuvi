@@ -10,12 +10,14 @@ enum StreamingExperiment {
     enum Backend: String {
         case apple = "--stream-apple"
         case nemotron = "--stream-nemotron"
+        case cohereNano = "--stream-cohere-nano"
         case ultra = "--stream-ultra"
 
         var model: String {
             switch self {
             case .apple: return "apple-speech-transcriber"
             case .nemotron: return NemotronStreamingTranscriber.modelID
+            case .cohereNano: return CohereTranscriber.Variant.nano.modelID
             case .ultra: return "parakeet-ultra-" + UltraTranscriber.revision
             }
         }
@@ -35,13 +37,18 @@ enum StreamingExperiment {
             var modelDirectory: URL?
             var chunkSeconds = 2.0
             var cumulative = false
-            var language = backend == .nemotron ? "auto" : "en"
+            var language = (backend == .nemotron || backend == .cohereNano) ? "auto" : "en"
             var seen = Set<String>()
             var index = 0
             while index < arguments.count {
                 let flag = arguments[index]
-                let allowed = ["--file", "--seconds", "--lang"]
-                    + (backend == .ultra ? ["--model-path", "--chunk-seconds", "--strategy"] : [])
+                let extraFlags: [String]
+                switch backend {
+                case .ultra: extraFlags = ["--model-path", "--chunk-seconds", "--strategy"]
+                case .cohereNano: extraFlags = ["--chunk-seconds"]
+                case .apple, .nemotron: extraFlags = []
+                }
+                let allowed = ["--file", "--seconds", "--lang"] + extraFlags
                 guard allowed.contains(flag), seen.insert(flag).inserted,
                       index + 1 < arguments.count else {
                     throw ProbeError.invalidArguments
@@ -63,7 +70,7 @@ enum StreamingExperiment {
                 } else if flag == "--lang" {
                     guard (backend == .nemotron && value == "auto")
                         || (backend == .apple && ["en", "es"].contains(value))
-                        || (backend == .ultra && ["auto", "en", "es"].contains(value)) else { throw ProbeError.invalidArguments }
+                        || ((backend == .ultra || backend == .cohereNano) && ["auto", "en", "es"].contains(value)) else { throw ProbeError.invalidArguments }
                     language = value
                 } else {
                     guard let duration = Double(value), duration.isFinite,
@@ -87,7 +94,7 @@ enum StreamingExperiment {
 
         var errorDescription: String? {
             switch self {
-            case .invalidArguments: return "Use --stream-apple|--stream-nemotron|--stream-ultra [--file audio.wav] [--seconds 20] [--lang en|es|auto]. Ultra requires --model-path directory; accepts --chunk-seconds 0.1...30 and --strategy chunks|prefix. Apple: en/es; Nemotron: auto. Seconds must be > 0 and <= 120."
+            case .invalidArguments: return "Use --stream-apple|--stream-nemotron|--stream-cohere-nano|--stream-ultra [--file audio.wav] [--seconds 20] [--lang en|es|auto]. Ultra requires --model-path directory; accepts --chunk-seconds 0.1...30 and --strategy chunks|prefix. Cohere Nano accepts --chunk-seconds 0.1...30 and --lang auto|en|es. Apple: en/es; Nemotron: auto. Seconds must be > 0 and <= 120."
             case .microphoneDenied: return "Microphone access is required for the live probe. File mode needs no microphone permission."
             case .audioBacklog: return "Streaming could not keep up with microphone audio; stopped rather than dropping samples."
             case .emptyAudio: return "The audio file contains no samples."
@@ -100,18 +107,19 @@ enum StreamingExperiment {
         guard let flag = arguments.first else { return false }
         guard let backend = Backend(rawValue: flag) else {
             if flag.hasPrefix("--stream-") {
-                fputs("Unsupported streaming model. Use --stream-apple, --stream-nemotron, or --stream-ultra.\n", stderr)
+                fputs("Unsupported streaming model. Use --stream-apple, --stream-nemotron, --stream-cohere-nano, or --stream-ultra.\n", stderr)
                 exit(2)
             }
             return false
         }
         if arguments == [flag, "--help"] {
             print("""
-            Streaming experiments: --stream-apple, --stream-nemotron, --stream-ultra.
+            Streaming experiments: --stream-apple, --stream-nemotron, --stream-cohere-nano, --stream-ultra.
             \(flag) [--seconds 20]                  Listen to the microphone.
             \(flag) --file audio.wav [--seconds 20] Replay a file at speech speed.
             Apple: --lang en (default) or es; macOS 26+; fixed locale per session.
             Nemotron: automatic/mixed language, native 1120 ms streaming context.
+            Cohere Nano: rolling-prefix live streaming, --lang auto|en|es, --chunk-seconds 2.
             Ultra: --model-path directory --chunk-seconds 2 --strategy chunks|prefix --lang es.
             Ultra simulates streaming with independent chunks or repeated growing prefixes.
             Seconds must be > 0 and <= 120; file playback is capped to that duration.
@@ -136,6 +144,10 @@ enum StreamingExperiment {
                 let manager: any StreamingTranscriber
                 switch backend {
                 case .nemotron: manager = NemotronStreamingTranscriber()
+                case .cohereNano:
+                    manager = CohereStreamingTranscriber(
+                        language: DictationLanguage(rawValue: options.language) ?? .auto,
+                        chunkSeconds: options.chunkSeconds)
                 case .ultra:
                     manager = UltraStreamingProbe(directory: options.modelDirectory!,
                         chunkSeconds: options.chunkSeconds, cumulative: options.cumulative,

@@ -3,6 +3,7 @@ SIGNING_IDENTITY ?= -
 RELEASE_SIGNING_IDENTITY ?=
 BUILDDIR := .build/release
 XCODE_PRODUCTS := .build/xcode/Build/Products/Release
+SPARKLE_FRAMEWORK := .build/xcode-packages/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
 BUNDLE   := $(BUILDDIR)/$(APP).app
 LOCAL_SIGNING = CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO
 RELEASE_SETTINGS = ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO DEAD_CODE_STRIPPING=YES
@@ -20,14 +21,16 @@ test:
 
 bundle: build
 	rm -rf $(BUNDLE)
-	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources
+	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources $(BUNDLE)/Contents/Frameworks
 	cp $(BUILDDIR)/$(APP) $(BUNDLE)/Contents/MacOS/$(APP)
 	cp Resources/Info.plist $(BUNDLE)/Contents/Info.plist
 	cp Resources/AppIcon.icns $(BUNDLE)/Contents/Resources/AppIcon.icns
 	cp -R $(BUILDDIR)/*.bundle $(BUNDLE)/Contents/Resources/
+	ditto $(SPARKLE_FRAMEWORK) $(BUNDLE)/Contents/Frameworks/Sparkle.framework
+	install_name_tool -add_rpath @executable_path/../Frameworks $(BUNDLE)/Contents/MacOS/$(APP) 2>/dev/null || true
 	codesign --force --timestamp=none --sign "$(SIGNING_IDENTITY)" "$(BUNDLE)"
 
-.PHONY: dmg check-release-signing
+.PHONY: dmg release release-beta check-release-signing
 check-release-signing:
 	@case "$(RELEASE_SIGNING_IDENTITY)" in \
 		"Developer ID Application: "?*) ;; \
@@ -37,6 +40,14 @@ check-release-signing:
 dmg: check-release-signing
 	$(MAKE) bundle
 	sh Scripts/make-dmg.sh "$(BUNDLE)" "$(RELEASE_SIGNING_IDENTITY)"
+
+release: check-release-signing
+	$(MAKE) dmg RELEASE_SIGNING_IDENTITY="$(RELEASE_SIGNING_IDENTITY)"
+	sh Scripts/release.sh
+
+release-beta: check-release-signing
+	$(MAKE) dmg RELEASE_SIGNING_IDENTITY="$(RELEASE_SIGNING_IDENTITY)"
+	sh Scripts/release.sh --beta
 
 run: bundle stop
 	open $(BUNDLE)

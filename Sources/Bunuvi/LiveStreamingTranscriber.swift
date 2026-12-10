@@ -10,14 +10,19 @@ actor LiveStreamingTranscriber {
 
     init(engine: any StreamingTranscriber) { self.engine = engine }
 
-    static func make(language: DictationLanguage) throws -> LiveStreamingTranscriber {
-        if language == .auto {
-            return LiveStreamingTranscriber(engine: NemotronStreamingTranscriber())
+    static func make(engine: LiveEngine = .native, language: DictationLanguage) throws -> LiveStreamingTranscriber {
+        switch engine {
+        case .cohereTranscribe2Nano:
+            return LiveStreamingTranscriber(engine: CohereStreamingTranscriber(language: language))
+        case .native:
+            if language == .auto {
+                return LiveStreamingTranscriber(engine: NemotronStreamingTranscriber())
+            }
+            guard #available(macOS 26, *) else {
+                throw TranscriberError.modelLoadFailed("English and Spanish live streaming require macOS 26 or newer")
+            }
+            return LiveStreamingTranscriber(engine: AppleStreamingTranscriber(language: language.rawValue))
         }
-        guard #available(macOS 26, *) else {
-            throw TranscriberError.modelLoadFailed("English and Spanish live streaming require macOS 26 or newer")
-        }
-        return LiveStreamingTranscriber(engine: AppleStreamingTranscriber(language: language.rawValue))
     }
 
     func prepare() async throws {

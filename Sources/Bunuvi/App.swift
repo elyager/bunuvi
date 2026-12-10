@@ -24,6 +24,7 @@ enum BunuviApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let controller = DictationController()
+    private let updater = UpdaterController()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var phaseSubscription: AnyCancellable?
@@ -35,7 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if SelfTest.runIfRequested() { return }
         NSApp.setActivationPolicy(.accessory)
 
-        let host = NSHostingController(rootView: DictationPanel(controller: controller))
+        let host = NSHostingController(rootView: DictationPanel(
+            controller: controller,
+            updater: updater,
+            onCheckForUpdates: { [weak self] in
+                self?.popover.performClose(nil)
+                self?.updater.checkForUpdates()
+            }
+        ))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
         popover.behavior = .transient
@@ -122,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
-/// Headless verification: `Bunuvi --transcribe file.wav [--cohere|--cohere-nano|--ultra|--qwen] [--lang en|es|auto]`
+/// Headless verification: `Bunuvi --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]`
 /// transcribes the file, prints the result and timing, and exits.
 enum SelfTest {
     @MainActor
@@ -131,20 +139,18 @@ enum SelfTest {
         guard let flagIndex = args.firstIndex(of: "--transcribe"), args.count > flagIndex + 1 else {
             return false
         }
-        let engineFlags = ["--cohere", "--cohere-nano", "--ultra", "--qwen"]
+        let engineFlags = ["--cohere-nano", "--ultra"]
         let supportedFlags = Set(["--transcribe", "--lang"] + engineFlags)
         let chosenEngineFlags = engineFlags.filter { args.contains($0) }
         guard args.dropFirst().filter({ $0.hasPrefix("--") }).allSatisfy(supportedFlags.contains),
               chosenEngineFlags.count <= 1 else {
-            fputs("Use --transcribe file.wav [--cohere|--cohere-nano|--ultra|--qwen] [--lang en|es|auto]\n", stderr)
+            fputs("Use --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]\n", stderr)
             exit(2)
         }
         let fileURL = URL(fileURLWithPath: args[flagIndex + 1])
         let engine: Engine
-        if args.contains("--cohere") { engine = .cohereTranscribe2 }
-        else if args.contains("--cohere-nano") { engine = .cohereTranscribe2Nano }
+        if args.contains("--cohere-nano") { engine = .cohereTranscribe2Nano }
         else if args.contains("--ultra") { engine = .parakeetUltra }
-        else if args.contains("--qwen") { engine = .qwen }
         else { engine = .parakeetUltra }
         var language = DictationLanguage.auto
         if let langIndex = args.firstIndex(of: "--lang"), args.count > langIndex + 1 {

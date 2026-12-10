@@ -11,7 +11,8 @@ enum StreamingComparisonWorker {
         guard job.cases.count == 1, (1...7).contains(job.repetitions) else {
             throw TranscriberError.inferenceFailed("Streaming comparisons support one recording and one to seven repetitions")
         }
-        let engine = try model.makeStreamingEngine()
+        let language = DictationLanguage(rawValue: job.cases[0].language) ?? .auto
+        let engine = try model.makeStreamingEngine(language: language)
         let timeline = Timeline()
         do {
             var preparation = ContinuousClock.now

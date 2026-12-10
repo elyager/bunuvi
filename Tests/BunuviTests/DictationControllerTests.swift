@@ -44,13 +44,16 @@ final class DictationControllerTests: XCTestCase {
             for phase in [DictationController.Phase.loadingModel, .recording, .transcribing] {
                 controller.phase = phase
 
-                controller.engine = .qwen
+                controller.engine = .cohereTranscribe2Nano
+                controller.liveEngine = .cohereTranscribe2Nano
                 controller.language = .en
                 controller.mode = .live
 
                 XCTAssertEqual(controller.engine, .parakeetUltra)
+                XCTAssertEqual(controller.liveEngine, .native)
                 XCTAssertEqual(controller.language, .es)
                 XCTAssertEqual(defaults.engine, .parakeetUltra)
+                XCTAssertEqual(defaults.liveEngine, .native)
                 XCTAssertEqual(defaults.language, .es)
                 XCTAssertEqual(controller.mode, .standard)
                 XCTAssertEqual(defaults.dictationMode, .standard)
@@ -69,10 +72,14 @@ final class DictationControllerTests: XCTestCase {
         defaults.language = .es
         XCTAssertEqual(defaults.dictationMode, .standard)
         defaults.dictationMode = .live
+        defaults.liveEngine = .cohereTranscribe2Nano
         let controller = DictationController(defaults: defaults)
         XCTAssertEqual(controller.mode, .live)
         XCTAssertEqual(controller.engine, .parakeetUltra)
+        XCTAssertEqual(controller.liveEngine, .cohereTranscribe2Nano)
         XCTAssertEqual(controller.language, .es)
+        XCTAssertTrue(LiveEngine.cohereTranscribe2Nano.summary(for: .auto).contains("Cohere 2.0 Nano"))
+        XCTAssertTrue(LiveEngine.cohereTranscribe2Nano.summary(for: .es).contains("Español"))
     }
 
     func testRecordingRejectsShortcutResetAndCapture() async throws {

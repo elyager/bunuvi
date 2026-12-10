@@ -6,17 +6,19 @@ final class StreamingComparisonTests: XCTestCase {
     func testStreamingCatalogKeepsProductionChoicesSeparate() {
         XCTAssertEqual(ComparisonModel.allCases.filter { !$0.isStreaming }.map(\.rawValue),
                        Engine.allCases.map(\.rawValue) + ["phonon25"])
-        XCTAssertEqual(ComparisonModel.allCases.filter(\.isStreaming).count, 3)
+        XCTAssertEqual(ComparisonModel.allCases.filter(\.isStreaming).count, 4)
         XCTAssertEqual(ComparisonModel.allCases, [
             .cohereTranscribe2, .cohereTranscribe2Nano,
             .parakeetUltra, .qwen, .phonon25,
-            .streamAppleEnglish, .streamAppleSpanish, .streamNemotron,
+            .streamCohereNano, .streamAppleEnglish, .streamAppleSpanish, .streamNemotron,
         ])
         XCTAssertFalse(ComparisonModel.cohereTranscribe2.isLegacy)
         XCTAssertFalse(ComparisonModel.cohereTranscribe2Nano.isLegacy)
         XCTAssertTrue(ComparisonModel.parakeetUltra.isLegacy)
         XCTAssertTrue(ComparisonModel.qwen.isLegacy)
         XCTAssertTrue(ComparisonModel.phonon25.isLegacy)
+        XCTAssertTrue(ComparisonModel.streamCohereNano.detail.contains("mlx-audio"))
+        XCTAssertNoThrow(try ComparisonModel.streamCohereNano.makeStreamingEngine(language: .es))
         XCTAssertTrue(ComparisonModel.streamAppleSpanish.detail.contains("Spanish"))
         XCTAssertTrue(ComparisonModel.streamNemotron.detail.contains("mixed"))
         XCTAssertThrowsError(try ComparisonModel.parakeetUltra.makeStreamingEngine())

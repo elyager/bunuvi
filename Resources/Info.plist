@@ -26,5 +26,11 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Bunuvi needs the microphone to transcribe your speech into text.</string>
+    <key>SUFeedURL</key>
+    <string>https://raw.githubusercontent.com/elyager/bunuvi/main/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>TUvKhNaQCde6l8MZDPRfEJYMcyHZ9xoXu8+cWQx0cbg=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
 </dict>
 </plist>

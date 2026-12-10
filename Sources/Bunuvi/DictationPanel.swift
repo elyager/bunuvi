@@ -5,6 +5,8 @@ import SwiftUI
 /// Keep everyday actions compact; secondary tools replace the main content.
 struct DictationPanel: View {
     @ObservedObject var controller: DictationController
+    @ObservedObject var updater: UpdaterController
+    var onCheckForUpdates: () -> Void = {}
     @State private var page: PanelPage = .home
     @State private var correctedText = ""
 
@@ -71,10 +73,15 @@ struct DictationPanel: View {
                 DictationHome(controller: controller) { page = .editor }
                     .onDisappear { controller.cancelShortcutCapture() }
             case .settings:
-                DictationSettings(controller: controller) {
-                    controller.cancelShortcutCapture()
-                    page = .dictionary
-                }
+                DictationSettings(
+                    controller: controller,
+                    updater: updater,
+                    dictionary: {
+                        controller.cancelShortcutCapture()
+                        page = .dictionary
+                    },
+                    checkForUpdates: onCheckForUpdates
+                )
             case .dictionary:
                 Text("Dictionary").font(.headline)
                 CorrectionDictionaryView(dictionary: controller.dictionary)
@@ -251,7 +258,9 @@ private struct ShortcutControl: View {
 
 private struct DictationSettings: View {
     @ObservedObject var controller: DictationController
+    @ObservedObject var updater: UpdaterController
     let dictionary: () -> Void
+    let checkForUpdates: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -270,18 +279,23 @@ private struct DictationSettings: View {
                 if controller.mode == .standard {
                     Picker("Speech model", selection: $controller.engine) {
                         Section("Recommended") {
-                            ForEach(Engine.allCases.filter { !$0.isLegacy }) { engine in
+                            ForEach(Engine.bunuviAvailable.filter { !$0.isLegacy }) { engine in
                                 Text(engine.displayName).tag(engine)
                             }
                         }
                         Section("Legacy") {
-                            ForEach(Engine.allCases.filter(\.isLegacy)) { engine in
+                            ForEach(Engine.bunuviAvailable.filter(\.isLegacy)) { engine in
                                 Text(engine.displayName).tag(engine)
                             }
                         }
                     }
                 } else {
-                    Text(controller.language == .auto ? "Nemotron 3.5 · Mixed Spanish / English" : "Apple SpeechTranscriber · \(controller.language.displayName)")
+                    Picker("Speech model", selection: $controller.liveEngine) {
+                        ForEach(LiveEngine.allCases) { engine in
+                            Text(engine.displayName).tag(engine)
+                        }
+                    }
+                    Text(controller.liveEngine.summary(for: controller.language))
                         .font(.caption)
                         .foregroundStyle(Color.bunuviSecondaryText)
                     Text("Press either shortcut to start and stop. If the field refuses an update or focus changes, listening continues and the final text stays in Bunuvi.")
@@ -301,6 +315,23 @@ private struct DictationSettings: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Check for updates…", action: checkForUpdates)
+                        .controlSize(.small)
+                        .disabled(!updater.canCheckForUpdates)
+                    Spacer()
+                    Text(updater.versionSummary)
+                        .font(.caption)
+                        .foregroundStyle(Color.bunuviSecondaryText)
+                }
+                Toggle("Automatically check for updates", isOn: $updater.automaticallyChecksForUpdates)
+                    .font(.callout)
+                    .disabled(!updater.isAvailable)
+                Toggle("Include beta updates", isOn: $updater.includesBetaUpdates)
+                    .font(.callout)
+            }
         }
     }
 }

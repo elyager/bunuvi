@@ -18,6 +18,7 @@ final class DictationController: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var modelReady = false
     @Published private var storedEngine: Engine
+    @Published private var storedLiveEngine: LiveEngine
     @Published private var storedLanguage: DictationLanguage
     @Published private var storedMode: DictationMode
     @Published private(set) var liveTranscription = ""
@@ -33,10 +34,20 @@ final class DictationController: ObservableObject {
     var engine: Engine {
         get { storedEngine }
         set {
-            guard canEditSettings, storedEngine != newValue else { return }
-            storedEngine = newValue
-            defaults.engine = newValue
+            let resolved = Engine.resolvedForBunuvi(newValue)
+            guard canEditSettings, storedEngine != resolved else { return }
+            storedEngine = resolved
+            defaults.engine = resolved
             prepareCurrentEngine()
+        }
+    }
+    var liveEngine: LiveEngine {
+        get { storedLiveEngine }
+        set {
+            guard canEditSettings, storedLiveEngine != newValue else { return }
+            storedLiveEngine = newValue
+            defaults.liveEngine = newValue
+            if mode == .live { prepareCurrentEngine() }
         }
     }
     var language: DictationLanguage {
@@ -116,6 +127,7 @@ final class DictationController: ObservableObject {
         self.dictionary = dictionary
         correctionMonitor = CorrectionMonitor(dictionary: dictionary)
         storedEngine = defaults.engine
+        storedLiveEngine = defaults.liveEngine
         storedLanguage = defaults.language
         storedMode = defaults.dictationMode
         holdShortcut = defaults.holdShortcut
@@ -235,6 +247,7 @@ final class DictationController: ObservableObject {
     private func prepareCurrentEngine() {
         guard modelPreparationTask == nil, phase == .idle || phase == .loadingModel else { return }
         let selectedEngine = engine
+        let selectedLiveEngine = liveEngine
         let selectedMode = mode
         let selectedLanguage = language
         let previousLiveTranscriber = liveTranscriber
@@ -248,7 +261,7 @@ final class DictationController: ObservableObject {
             let failure: String?
             do {
                 if selectedMode == .live {
-                    let streaming = try LiveStreamingTranscriber.make(language: selectedLanguage)
+                    let streaming = try LiveStreamingTranscriber.make(engine: selectedLiveEngine, language: selectedLanguage)
                     try await streaming.prepare()
                     self.liveTranscriber = streaming
                 } else {
@@ -258,8 +271,8 @@ final class DictationController: ObservableObject {
             } catch {
                 failure = error.localizedDescription
             }
-            guard self.engine == selectedEngine, self.mode == selectedMode,
-                  self.language == selectedLanguage else { return }
+            guard self.engine == selectedEngine, self.liveEngine == selectedLiveEngine,
+                  self.mode == selectedMode, self.language == selectedLanguage else { return }
             self.modelPreparationTask = nil
             self.modelReady = failure == nil
             self.lastError = failure

@@ -61,7 +61,83 @@ final class LiveStreamingTranscriberTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(counts.cleanups, 1)
     }
 
+    func testCohereStreamingDecodesRollingPrefixAndFlushesRemainingAudio() async throws {
+        let fake = FakeBatchTranscriber()
+        let streaming = CohereStreamingTranscriber(language: .es, chunkSeconds: 0.2, transcriber: fake)
+        let partialBox = TextBox()
+        let utteranceBox = TextBox()
+        try await streaming.prepare(
+            partial: { partialBox.append($0) },
+            utterance: { utteranceBox.append($0) }
+        )
+
+        // 1600 samples = 0.1s (< 0.2s chunk), should not decode yet.
+        try await streaming.append([Float](repeating: 0.1, count: 1600))
+        let countBeforeChunk = await fake.calls.count
+        XCTAssertEqual(countBeforeChunk, 0)
+
+        // Another 1600 samples reaches 0.2s (3200 samples) -> first prefix decode.
+        try await streaming.append([Float](repeating: 0.1, count: 1600))
+        let firstCalls = await fake.calls
+        XCTAssertEqual(firstCalls.count, 1)
+        XCTAssertEqual(firstCalls[0].sampleCount, 3200)
+        XCTAssertEqual(firstCalls[0].language, .es)
+        XCTAssertEqual(partialBox.values, ["es:3200"])
+
+        // Trailing 800 samples (< 0.2s) -> decoded on finish() with full 4000-sample prefix.
+        try await streaming.append([Float](repeating: 0.1, count: 800))
+        let finalText = try await streaming.finish()
+        XCTAssertEqual(finalText, "es:4000")
+        XCTAssertEqual(partialBox.values, ["es:3200", "es:4000"])
+        XCTAssertEqual(utteranceBox.values, ["es:4000"])
+
+        // Cleanup resets session audio while keeping the prepared transcriber warm.
+        await streaming.cleanup()
+        try await streaming.prepare(partial: { _ in }, utterance: { _ in })
+        let emptyFinal = try await streaming.finish()
+        XCTAssertEqual(emptyFinal, "")
+        let prepareCount = await fake.prepareCount
+        XCTAssertEqual(prepareCount, 2)
+    }
+
+    func testLiveStreamingFactorySupportsCohereNanoAcrossLanguages() throws {
+        for language in DictationLanguage.allCases {
+            _ = try LiveStreamingTranscriber.make(engine: .cohereTranscribe2Nano, language: language)
+        }
+    }
+
     enum TestError: Error { case backlog }
+
+    final class TextBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String] = []
+        func append(_ value: String) {
+            lock.lock(); defer { lock.unlock() }
+            storage.append(value)
+        }
+        var values: [String] {
+            lock.lock(); defer { lock.unlock() }
+            return storage
+        }
+    }
+
+    actor FakeBatchTranscriber: Transcriber {
+        struct Call: Equatable {
+            let sampleCount: Int
+            let language: DictationLanguage
+        }
+        var prepareCount = 0
+        var calls: [Call] = []
+
+        func prepare() async throws {
+            prepareCount += 1
+        }
+
+        func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+            calls.append(Call(sampleCount: samples.count, language: language))
+            return "\(language.rawValue):\(samples.count)"
+        }
+    }
 
     actor FakeStreamingEngine: StreamingTranscriber {
         private var partial: (@Sendable (String) -> Void)?

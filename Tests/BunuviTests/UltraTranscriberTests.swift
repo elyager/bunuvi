@@ -15,6 +15,7 @@ final class UltraTranscriberTests: XCTestCase {
 
     func testBatchCatalogIncludesCohereAndFlagsLegacyModels() {
         XCTAssertEqual(Engine.allCases, [.cohereTranscribe2, .cohereTranscribe2Nano, .parakeetUltra, .qwen])
+        XCTAssertEqual(Engine.bunuviAvailable, [.cohereTranscribe2Nano, .parakeetUltra])
         XCTAssertFalse(Engine.cohereTranscribe2.isLegacy)
         XCTAssertFalse(Engine.cohereTranscribe2Nano.isLegacy)
         XCTAssertTrue(Engine.parakeetUltra.isLegacy)

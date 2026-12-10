@@ -29,15 +29,32 @@ for dependency in "$root"/.build/xcode-packages/checkouts/*; do
         fi
     done
 done
+if [ ! -f "$app/Contents/Resources/ThirdPartyNotices/Sparkle.txt" ] && [ -f "$root/.build/xcode-packages/artifacts/sparkle/Sparkle/LICENSE" ]; then
+    cp -f "$root/.build/xcode-packages/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/ThirdPartyNotices/Sparkle.txt"
+fi
 
 # External libraries make a build dependent on the developer's machine.
 external=$(/usr/bin/otool -L "$binary" | awk 'NR > 1 { print $1 }' | \
-    awk '!/^\/System\/Library\// && !/^\/usr\/lib\//')
+    awk '!/^\/System\/Library\// && !/^\/usr\/lib\// && !/^@rpath\/Sparkle\.framework\//')
 if [ -n "$external" ]; then
     echo "Release still links external libraries:" >&2
     echo "$external" >&2
     exit 1
 fi
+
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+if [ ! -d "$sparkle" ]; then
+    echo "Missing bundled Sparkle.framework at $sparkle" >&2
+    exit 1
+fi
+
+# Sign Sparkle's nested components inside-out with hardened runtime for notarization.
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle/Versions/B/XPCServices/Installer.xpc"
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle/Versions/B/Autoupdate"
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle/Versions/B/Updater.xpc" 2>/dev/null || true
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle/Versions/B/Updater.app"
+codesign --force --options runtime --timestamp --sign "$identity" "$sparkle"
 
 codesign --force --options runtime --timestamp --entitlements "$root/Resources/Bunuvi.entitlements" --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

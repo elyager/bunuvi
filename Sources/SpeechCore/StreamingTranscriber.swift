@@ -66,6 +66,78 @@ package actor NemotronStreamingTranscriber: StreamingTranscriber {
     }
 }
 
+/// Rolling-prefix live streaming over Cohere Transcribe 2.0 Nano (8-bit).
+/// Retranscribes accumulated audio at each chunk boundary so context and boundary words stay accurate.
+package actor CohereStreamingTranscriber: StreamingTranscriber {
+    package static let defaultChunkSeconds = 2.0
+    private let transcriber: any Transcriber
+    private let language: DictationLanguage
+    private let chunkSamples: Int
+    private var audio: [Float] = []
+    private var decodedSamples = 0
+    private var text = ""
+    private var partial: (@Sendable (String) -> Void)?
+    private var utterance: (@Sendable (String) -> Void)?
+
+    package init(language: DictationLanguage = .auto,
+                 chunkSeconds: Double = defaultChunkSeconds,
+                 transcriber: (any Transcriber)? = nil) {
+        self.language = language
+        self.chunkSamples = max(1600, Int(chunkSeconds * AudioRecorder.sampleRate))
+        self.transcriber = transcriber ?? CohereTranscriber(variant: .nano)
+    }
+
+    package func prepare(partial: @escaping @Sendable (String) -> Void,
+                         utterance: @escaping @Sendable (String) -> Void) async throws {
+        try await transcriber.prepare()
+        audio.removeAll(keepingCapacity: true)
+        decodedSamples = 0
+        text = ""
+        self.partial = partial
+        self.utterance = utterance
+    }
+
+    package func append(_ samples: [Float]) async throws {
+        guard !samples.isEmpty else { return }
+        audio.append(contentsOf: samples)
+        if audio.count - decodedSamples >= chunkSamples {
+            try await decodePrefix()
+        }
+    }
+
+    package func finish() async throws -> String {
+        guard !audio.isEmpty else { return "" }
+        if decodedSamples < audio.count || text.isEmpty {
+            try await decodePrefix()
+        }
+        let finalText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !finalText.isEmpty {
+            utterance?(finalText)
+        }
+        return finalText
+    }
+
+    package func cleanup() {
+        audio.removeAll()
+        decodedSamples = 0
+        text = ""
+        partial = nil
+        utterance = nil
+        // Retain the warm Cohere worker process; each dictation starts with fresh audio.
+    }
+
+    private func decodePrefix() async throws {
+        let count = audio.count
+        let hypothesis = try await transcriber.transcribe(audio, language: language)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        decodedSamples = count
+        if !hypothesis.isEmpty {
+            text = hypothesis
+            partial?(hypothesis)
+        }
+    }
+}
+
 @available(macOS 26, *)
 package actor AppleStreamingTranscriber: StreamingTranscriber {
     private let language: String
