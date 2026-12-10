@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Bunuvi</title>
+    <link>https://github.com/elyager/bunuvi</link>
+    <description>Updates for Bunuvi</description>
+    <language>en</language>
+    <item>
+      <title>Version 0.1.1</title>
+      <pubDate>Thu, 10 Dec 2026 16:46:32 GMT</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>beta</sparkle:channel>
+      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.1</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.1/Bunuvi-0.1.1-arm64.dmg" sparkle:edSignature="cpXynBFBciMflZtKb19XsOv6MG7iQxcf++C2Yy0lR7ELTi6m4M3h+aOe3ZOdZR7l84uXg0O7jIKzd6ep/SwVDQ==" length="12775723" type="application/octet-stream" />
+    </item>
+  </channel>
+</rss>
