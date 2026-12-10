@@ -238,8 +238,10 @@ def make_report(output, metadata, statuses, args):
              'Las pruebas x2/x4 concatenan la misma grabación y referencia: evalúan duración y omisiones, '
              'no prueban un límite máximo universal. El silencio mide palabras inventadas. '
              'Con procesos simultáneos, la contención cambia las latencias; no compare esos tiempos con ejecuciones aisladas.', '']
-    if any(r.get('effective_language') == 'auto' and r.get('requested_language') in ('en', 'es') for r in records):
-        lines.extend(['Phonon-2.5 siempre detecta el idioma automáticamente: los casos en/es no fuerzan el idioma.', ''])
+    auto_only = sorted({r['model'] for r in records
+                        if r.get('effective_language') == 'auto' and r.get('requested_language') in ('en', 'es')})
+    if auto_only:
+        lines.extend([f"{', '.join(auto_only)} siempre detectan el idioma automáticamente: los casos en/es no fuerzan el idioma.", ''])
     lines.extend(['| Modelo | Caso | Audio s | Primera s | Mediana s | RTF | WER % | CER % | Palabras salida/ref | RSS MiB |',
                   '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|'])
     for status in statuses:
@@ -306,8 +308,12 @@ def main():
     args.binary = args.binary.resolve()
     suite = json.loads(args.suite.read_text())
     models = suite['models']
+    supported_engines = (
+        'cohereTranscribe2', 'cohereTranscribe2Nano',
+        'parakeetUltra', 'qwen', 'phonon25',
+    )
     for model in models:
-        if model['engine'] not in ('parakeetUltra', 'qwen', 'phonon25'):
+        if model['engine'] not in supported_engines:
             parser.error(f"Unsupported engine: {model['engine']}")
         if any(key in model for key in ('modelID', 'modelPath', 'vocabularyPath', 'downloadURL')):
             parser.error('Benchmarks use the pinned application models; custom model overrides are unsupported')

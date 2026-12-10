@@ -104,7 +104,9 @@ private struct ComparisonSetup: View {
                         Text("Streaming tests replay the saved recording at speaking speed and display partial text while running. Each streaming pass takes at least the recording’s duration.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    if controller.first.isStreaming || controller.second.isStreaming || controller.first == .phonon25 || controller.second == .phonon25 {
+                    if controller.first.isStreaming || controller.second.isStreaming ||
+                       Engine(rawValue: controller.first.rawValue) == nil ||
+                       Engine(rawValue: controller.second.rawValue) == nil {
                         Text("A: \(controller.first.detail)\nB: \(controller.second.detail)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -161,8 +163,11 @@ private struct ComparisonModelPicker: View {
     @Binding var selection: ComparisonModel
     var body: some View {
         Picker(title, selection: $selection) {
-            Section("After recording") {
-                ForEach(ComparisonModel.allCases.filter { !$0.isStreaming }) { Text($0.displayName).tag($0) }
+            Section("After recording · Recommended") {
+                ForEach(ComparisonModel.allCases.filter { !$0.isStreaming && !$0.isLegacy }) { Text($0.displayName).tag($0) }
+            }
+            Section("After recording · Legacy") {
+                ForEach(ComparisonModel.allCases.filter { !$0.isStreaming && $0.isLegacy }) { Text($0.displayName).tag($0) }
             }
             Section("Live streaming") {
                 ForEach(ComparisonModel.allCases.filter(\.isStreaming)) { Text($0.displayName).tag($0).disabled(!$0.available) }

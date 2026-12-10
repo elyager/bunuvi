@@ -16,6 +16,11 @@ spec = importlib.util.spec_from_file_location(
 phonon_worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phonon_worker)
 
+mlx_spec = importlib.util.spec_from_file_location(
+    'mlx_audio_worker', Path(__file__).resolve().parents[1] / 'Sources/ModelLab/Resources/mlx_audio_worker.py')
+mlx_audio_worker = importlib.util.module_from_spec(mlx_spec)
+mlx_spec.loader.exec_module(mlx_audio_worker)
+
 
 class MetricsTests(unittest.TestCase):
     def test_character_distance_matches_dynamic_programming(self):
@@ -51,6 +56,8 @@ class WorkerFailureTests(unittest.TestCase):
             root = Path(temporary)
             suite = root / 'suite.json'
             suite.write_text(json.dumps({'models': [
+                {'id': 'cohere2', 'engine': 'cohereTranscribe2'},
+                {'id': 'cohere2-nano', 'engine': 'cohereTranscribe2Nano'},
                 {'id': 'ultra', 'engine': 'parakeetUltra'},
                 {'id': 'qwen', 'engine': 'qwen'},
                 {'id': 'phonon', 'engine': 'phonon25'},
@@ -137,6 +144,37 @@ class PhononWorkerTests(unittest.TestCase):
             records = [json.loads(line) for line in output]
         self.assertEqual([r['case'] for r in records if r['type'] == 'case_error'], ['bad-audio', 'truncated'])
         self.assertEqual([r['text'] for r in records if r['type'] == 'result'], ['complete'])
+
+
+class MLXAudioWorkerTests(unittest.TestCase):
+    def test_cohere_language_handling_and_barriers(self):
+        samples = array.array('f', [0.25, -0.25] * 800)
+        np = SimpleNamespace(fromfile=Mock(return_value=samples))
+        mx = SimpleNamespace(array=Mock(return_value=samples), float32='f32', clear_cache=Mock())
+        model = Mock()
+        model.generate.return_value = SimpleNamespace(text=' Hola world ')
+        job = dict(model=dict(id='cohere2', engine='cohereTranscribe2'), repetitions=2, startSignal='/tmp/start',
+                   cases=[dict(id='mixed-es', language='es', samples='input.f32', conversion_seconds=0.1)])
+        waited = []
+        with tempfile.TemporaryFile(mode='w+') as output:
+            def wait(path):
+                output.seek(0)
+                records = [json.loads(line) for line in output]
+                self.assertEqual(records[-1]['type'], 'prepared' if path == '/tmp/start' else 'iteration_ready')
+                waited.append(path)
+            with patch.object(mlx_audio_worker, 'wait_for_signal', side_effect=wait):
+                mlx_audio_worker.run(job, output, model, np, mx, 0.2, {})
+            output.seek(0)
+            records = [json.loads(line) for line in output]
+        self.assertEqual(waited, ['/tmp/start', '/tmp/start-0', '/tmp/start-1'])
+        results = [r for r in records if r['type'] == 'result']
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]['requested_language'], 'es')
+        self.assertEqual(results[0]['effective_language'], 'es')
+        self.assertEqual(results[0]['text'], 'Hola world')
+
+        nano_text, nano_lang = mlx_audio_worker.transcribe_samples('cohereTranscribe2Nano', model, samples, 'auto', mx)
+        self.assertEqual((nano_text, nano_lang), ('Hola world', 'auto'))
 
 
 if __name__ == '__main__':

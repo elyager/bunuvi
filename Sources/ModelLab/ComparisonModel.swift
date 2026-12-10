@@ -3,6 +3,7 @@ import Foundation
 
 /// Lab choices are independent of the production dictation model preference.
 enum ComparisonModel: String, CaseIterable, Identifiable {
+    case cohereTranscribe2, cohereTranscribe2Nano
     case parakeetUltra, qwen, phonon25
     case streamAppleEnglish, streamAppleSpanish, streamNemotron
 
@@ -13,10 +14,14 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
         default: return false
         }
     }
+    var isLegacy: Bool {
+        if let batch = Engine(rawValue: rawValue) { return batch.isLegacy }
+        return self == .phonon25
+    }
     var displayName: String {
         if let batch = Engine(rawValue: rawValue) { return batch.displayName }
         switch self {
-        case .phonon25: return "Phonon-2.5"
+        case .phonon25: return "Phonon-2.5 (Legacy)"
         case .streamAppleEnglish: return "Apple Speech · Live English"
         case .streamAppleSpanish: return "Apple Speech · Live Español"
         case .streamNemotron: return "Nemotron 3.5 · Live"
@@ -25,11 +30,13 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .phonon25: return "Automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
+        case .phonon25: return "Legacy · automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
+        case .cohereTranscribe2: return "2B multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
+        case .cohereTranscribe2Nano: return "450M multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
         case .streamAppleEnglish: return "Fixed English locale · macOS 26+ · Apple-managed speech assets."
         case .streamAppleSpanish: return "Fixed Mexican Spanish locale · macOS 26+ · Apple-managed speech assets."
         case .streamNemotron: return "Automatic / mixed language · same adapter as Bunuvi’s mixed-language live dictation."
-        default: return "Uses the selected language hint."
+        default: return "Legacy · uses the selected language hint."
         }
     }
     var available: Bool {

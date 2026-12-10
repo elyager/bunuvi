@@ -13,8 +13,14 @@ final class UltraTranscriberTests: XCTestCase {
         XCTAssertTrue(makeTranscriber(for: defaults.engine) is UltraTranscriber)
     }
 
-    func testBatchCatalogContainsOnlyUltraAndQwen() {
-        XCTAssertEqual(Engine.allCases, [.parakeetUltra, .qwen])
+    func testBatchCatalogIncludesCohereAndFlagsLegacyModels() {
+        XCTAssertEqual(Engine.allCases, [.cohereTranscribe2, .cohereTranscribe2Nano, .parakeetUltra, .qwen])
+        XCTAssertFalse(Engine.cohereTranscribe2.isLegacy)
+        XCTAssertFalse(Engine.cohereTranscribe2Nano.isLegacy)
+        XCTAssertTrue(Engine.parakeetUltra.isLegacy)
+        XCTAssertTrue(Engine.qwen.isLegacy)
+        XCTAssertTrue(makeTranscriber(for: .cohereTranscribe2) is CohereTranscriber)
+        XCTAssertTrue(makeTranscriber(for: .cohereTranscribe2Nano) is CohereTranscriber)
     }
 
     func testUnpreparedModelFailsWithoutDownload() async {

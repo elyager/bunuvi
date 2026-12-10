@@ -122,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
-/// Headless verification: `Bunuvi --transcribe file.wav [--ultra|--qwen] [--lang en|es|auto]`
+/// Headless verification: `Bunuvi --transcribe file.wav [--cohere|--cohere-nano|--ultra|--qwen] [--lang en|es|auto]`
 /// transcribes the file, prints the result and timing, and exits.
 enum SelfTest {
     @MainActor
@@ -131,15 +131,19 @@ enum SelfTest {
         guard let flagIndex = args.firstIndex(of: "--transcribe"), args.count > flagIndex + 1 else {
             return false
         }
-        let supportedFlags: Set<String> = ["--transcribe", "--ultra", "--qwen", "--lang"]
+        let engineFlags = ["--cohere", "--cohere-nano", "--ultra", "--qwen"]
+        let supportedFlags = Set(["--transcribe", "--lang"] + engineFlags)
+        let chosenEngineFlags = engineFlags.filter { args.contains($0) }
         guard args.dropFirst().filter({ $0.hasPrefix("--") }).allSatisfy(supportedFlags.contains),
-              !(args.contains("--ultra") && args.contains("--qwen")) else {
-            fputs("Use --transcribe file.wav [--ultra|--qwen] [--lang en|es|auto]\n", stderr)
+              chosenEngineFlags.count <= 1 else {
+            fputs("Use --transcribe file.wav [--cohere|--cohere-nano|--ultra|--qwen] [--lang en|es|auto]\n", stderr)
             exit(2)
         }
         let fileURL = URL(fileURLWithPath: args[flagIndex + 1])
         let engine: Engine
-        if args.contains("--ultra") { engine = .parakeetUltra }
+        if args.contains("--cohere") { engine = .cohereTranscribe2 }
+        else if args.contains("--cohere-nano") { engine = .cohereTranscribe2Nano }
+        else if args.contains("--ultra") { engine = .parakeetUltra }
         else if args.contains("--qwen") { engine = .qwen }
         else { engine = .parakeetUltra }
         var language = DictationLanguage.auto

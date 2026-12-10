@@ -20,7 +20,8 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
                 .product(name: "MLX", package: "mlx-swift"),
-            ]
+            ],
+            resources: [.copy("Resources/cohere_server.py")]
         ),
         .executableTarget(
             name: "Bunuvi",
@@ -29,7 +30,10 @@ let package = Package(
         .executableTarget(
             name: "ModelLab",
             dependencies: ["SpeechCore"],
-            resources: [.copy("Resources/phonon_worker.py")]
+            resources: [
+                .copy("Resources/phonon_worker.py"),
+                .copy("Resources/mlx_audio_worker.py"),
+            ]
         ),
         .testTarget(
             name: "BunuviTests",

@@ -1,15 +1,26 @@
 import Foundation
 
 package enum Engine: String, CaseIterable, Identifiable {
+    case cohereTranscribe2
+    case cohereTranscribe2Nano
     case parakeetUltra
     case qwen
 
     package var id: String { rawValue }
 
+    package var isLegacy: Bool {
+        switch self {
+        case .parakeetUltra, .qwen: return true
+        case .cohereTranscribe2, .cohereTranscribe2Nano: return false
+        }
+    }
+
     package var displayName: String {
         switch self {
-        case .parakeetUltra: return "Parakeet Ultra"
-        case .qwen: return "Qwen3-ASR 1.7B"
+        case .cohereTranscribe2: return "Cohere 2.0 (8-bit)"
+        case .cohereTranscribe2Nano: return "Cohere 2.0 Nano (8-bit)"
+        case .parakeetUltra: return "Parakeet Ultra (Legacy)"
+        case .qwen: return "Qwen3-ASR 1.7B (Legacy)"
         }
     }
 }

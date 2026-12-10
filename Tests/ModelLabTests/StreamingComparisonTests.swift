@@ -7,12 +7,21 @@ final class StreamingComparisonTests: XCTestCase {
         XCTAssertEqual(ComparisonModel.allCases.filter { !$0.isStreaming }.map(\.rawValue),
                        Engine.allCases.map(\.rawValue) + ["phonon25"])
         XCTAssertEqual(ComparisonModel.allCases.filter(\.isStreaming).count, 3)
-        XCTAssertEqual(ComparisonModel.allCases, [.parakeetUltra, .qwen, .phonon25,
-                                                .streamAppleEnglish, .streamAppleSpanish, .streamNemotron])
+        XCTAssertEqual(ComparisonModel.allCases, [
+            .cohereTranscribe2, .cohereTranscribe2Nano,
+            .parakeetUltra, .qwen, .phonon25,
+            .streamAppleEnglish, .streamAppleSpanish, .streamNemotron,
+        ])
+        XCTAssertFalse(ComparisonModel.cohereTranscribe2.isLegacy)
+        XCTAssertFalse(ComparisonModel.cohereTranscribe2Nano.isLegacy)
+        XCTAssertTrue(ComparisonModel.parakeetUltra.isLegacy)
+        XCTAssertTrue(ComparisonModel.qwen.isLegacy)
+        XCTAssertTrue(ComparisonModel.phonon25.isLegacy)
         XCTAssertTrue(ComparisonModel.streamAppleSpanish.detail.contains("Spanish"))
         XCTAssertTrue(ComparisonModel.streamNemotron.detail.contains("mixed"))
         XCTAssertThrowsError(try ComparisonModel.parakeetUltra.makeStreamingEngine())
         XCTAssertThrowsError(try ComparisonModel.phonon25.makeStreamingEngine())
+        XCTAssertThrowsError(try ComparisonModel.cohereTranscribe2.makeStreamingEngine())
         XCTAssertTrue(ComparisonModel.phonon25.detail.contains("ignores"))
     }
 

@@ -93,8 +93,10 @@ Build Model Lab and compare the supported batch models:
 
 ```sh
 make model-lab
-make setup-phonon  # optional Python/MLX runtime, required for Phonon-2.5
+make setup-mlx-audio  # Python/MLX runtime required for Cohere 2.0 (8-bit & Nano)
+make setup-phonon     # optional Python/MLX runtime, required for Phonon-2.5 (Legacy)
 python3 Benchmarks/benchmark.py --stress
+python3 Benchmarks/benchmark.py --models cohere-transcribe-2.0-8bit cohere-transcribe-2.0-nano-8bit --repetitions 3
 python3 Benchmarks/benchmark.py --models parakeet-ultra qwen-1.7b-8bit --repetitions 3
 python3 Benchmarks/benchmark.py --models phonon-2.5 --repetitions 3
 python3 Benchmarks/benchmark.py --models parakeet-ultra --prepare-only
@@ -102,8 +104,10 @@ python3 -m unittest discover -s Benchmarks -p test_benchmark.py
 ```
 
 The suite covers English, Spanish, mixed speech, language hints, repeated recordings,
-and silence. Engines are `parakeetUltra`, `qwen`, and `phonon25`. Ultra and Qwen use
-the same models as Bunuvi; Phonon is benchmark-only. Model overrides are unsupported.
+and silence. Engines are `cohereTranscribe2`, `cohereTranscribe2Nano`, `parakeetUltra` (legacy),
+`qwen` (legacy), and `phonon25` (legacy, benchmark-only). Model overrides are unsupported.
+See [docs/benchmarks/2026-12-10-model-evaluation.md](../docs/benchmarks/2026-12-10-model-evaluation.md)
+for the saved 7-model evaluation report.
 `--suite` accepts another audio/reference
 suite; `--jobs 2` runs concurrent workers and changes the meaning of latency results.
 

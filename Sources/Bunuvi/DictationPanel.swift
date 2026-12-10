@@ -269,8 +269,15 @@ private struct DictationSettings: View {
                 }
                 if controller.mode == .standard {
                     Picker("Speech model", selection: $controller.engine) {
-                        ForEach(Engine.allCases) { engine in
-                            Text(engine.displayName).tag(engine)
+                        Section("Recommended") {
+                            ForEach(Engine.allCases.filter { !$0.isLegacy }) { engine in
+                                Text(engine.displayName).tag(engine)
+                            }
+                        }
+                        Section("Legacy") {
+                            ForEach(Engine.allCases.filter(\.isLegacy)) { engine in
+                                Text(engine.displayName).tag(engine)
+                            }
                         }
                     }
                 } else {

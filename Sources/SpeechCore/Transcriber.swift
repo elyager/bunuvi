@@ -30,6 +30,8 @@ package enum ModelStorage {
 
 package func makeTranscriber(for engine: Engine) -> Transcriber {
     switch engine {
+    case .cohereTranscribe2: return CohereTranscriber(variant: .standard)
+    case .cohereTranscribe2Nano: return CohereTranscriber(variant: .nano)
     case .parakeetUltra: return UltraTranscriber()
     case .qwen: return QwenTranscriber()
     }

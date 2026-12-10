@@ -53,11 +53,16 @@ clean:
 	rm -rf .build
 
 # Standalone benchmark executable and bundle; does not build or copy Bunuvi.
-.PHONY: model-lab test-model-lab setup-phonon
+.PHONY: model-lab test-model-lab setup-phonon setup-mlx-audio
 PHONON_PYTHON ?= python3.11
+MLX_AUDIO_PYTHON ?= python3.13
 setup-phonon:
 	$(PHONON_PYTHON) -m venv .build/phonon-venv
 	.build/phonon-venv/bin/python3 -m pip install 'fermion-research[mlx]==0.2.13'
+
+setup-mlx-audio:
+	$(MLX_AUDIO_PYTHON) -m venv .build/mlx-audio-venv
+	.build/mlx-audio-venv/bin/python3 -m pip install 'mlx-audio==0.6.10' soundfile
 
 model-lab:
 	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme ModelLab -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages $(RELEASE_SETTINGS) $(LOCAL_SIGNING) build

@@ -41,6 +41,9 @@ enum BenchmarkWorker {
                 if job.model.engine == "phonon25" {
                     try PhononBenchmarkWorker.replaceProcess(job: job, output: output)
                 }
+                if MLXAudioBenchmarkWorker.engines.contains(job.model.engine) {
+                    try MLXAudioBenchmarkWorker.replaceProcess(job: job, output: output)
+                }
                 FileManager.default.createFile(atPath: output, contents: nil)
                 let file = try FileHandle(forWritingTo: URL(fileURLWithPath: output))
                 defer { try? file.close() }

@@ -1,6 +1,14 @@
 {
   "models": [
     {
+      "id": "cohere-transcribe-2.0-8bit",
+      "engine": "cohereTranscribe2"
+    },
+    {
+      "id": "cohere-transcribe-2.0-nano-8bit",
+      "engine": "cohereTranscribe2Nano"
+    },
+    {
       "id": "parakeet-ultra",
       "engine": "parakeetUltra"
     },
