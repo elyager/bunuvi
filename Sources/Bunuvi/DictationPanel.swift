@@ -100,7 +100,7 @@ struct DictationPanel: View {
             .font(.system(size: 11))
         }
         .padding(18)
-        .frame(width: 340)
+        .frame(width: 368)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Color.bunuviText)
         .background(Color.bunuviSurface)
@@ -267,20 +267,26 @@ private struct ShortcutControl: View {
     let change: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 12, weight: .medium))
-                Text(detail).font(.system(size: 11)).foregroundStyle(Color.bunuviSecondaryText)
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
             Button(action: change) {
                 Text(isCapturing ? "Press keys…" : shortcut)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(Color.bunuviSurface, in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
+            .layoutPriority(1)
             .disabled(!canCapture)
             .accessibilityLabel("Change \(title.lowercased()) shortcut")
             .help("Change shortcut")

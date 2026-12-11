@@ -121,9 +121,14 @@ final class DictationController: ObservableObject {
     private var liveRebindTask: Task<Void, Never>?
     private let captureLiveInsertion: @MainActor () -> LiveTextInsertion?
     private var recordingLimitTask: Task<Void, Never>?
+    private var stopTailTask: Task<Void, Never>?
     private var recordingMode: RecordingMode?
+    private let stopTailDuration: Duration
     private var hasStarted = false
     private var hotkeyIsRunning = false
+    /// Keep capturing briefly after the stop shortcut fires so in-flight mic/HAL
+    /// buffers and the tail of the final word aren't clipped.
+    nonisolated static let defaultStopTailDuration: Duration = .milliseconds(350)
     private static let minimumSamples = Int(AudioRecorder.sampleRate * 0.3)
     private static let hotkeyUnavailableMessage = "Shortcuts unavailable. Re-enable Bunuvi in Accessibility settings."
 
@@ -144,9 +149,11 @@ final class DictationController: ObservableObject {
 
     init(defaults: UserDefaults = .standard, recorder: any DictationAudioRecording = AudioRecorder(),
          autoTranscriber: AutoTranscriber? = nil,
+         stopTailDuration: Duration = defaultStopTailDuration,
          captureLiveInsertion: @escaping @MainActor () -> LiveTextInsertion? = { LiveTextInsertion() }) {
         self.defaults = defaults
         self.recorder = recorder
+        self.stopTailDuration = stopTailDuration
         let nano = CohereTranscriber(variant: .nano)
         self.sharedCohereNano = nano
         self.autoTranscriber = autoTranscriber ?? AutoTranscriber(nano: nano, ultra: UltraTranscriber())
@@ -218,7 +225,7 @@ final class DictationController: ObservableObject {
 
         // Losing the event tap must not leave a held recording waiting for a
         // key release that can no longer arrive.
-        if phase == .recording, !accessibility || !microphone { endRecording() }
+        if phase == .recording, !accessibility || !microphone { endRecording(immediate: true) }
     }
 
     private func monitorPermissions() {
@@ -450,7 +457,7 @@ final class DictationController: ObservableObject {
             overlay.show(phase: .recording, live: self.mode == .live)
             recordingLimitTask = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
-                self?.endRecording()
+                self?.endRecording(immediate: true)
             }
         } catch {
             Log.app.error("recorder start failed: \(error.localizedDescription, privacy: .public)")
@@ -518,13 +525,32 @@ final class DictationController: ObservableObject {
         return delivered
     }
 
-    private func endRecording() {
+    private func endRecording(immediate: Bool = false) {
         guard phase == .recording else { return }
         recordingLimitTask?.cancel()
         recordingLimitTask = nil
         recordingMode = nil
-        let peak = recorder.peak
+        phase = .transcribing
+        overlay.show(phase: .transcribing)
+
+        if immediate || stopTailDuration <= .zero {
+            finalizeStoppedRecording()
+            return
+        }
+
+        let tail = stopTailDuration
+        stopTailTask?.cancel()
+        stopTailTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: tail)
+            guard let self else { return }
+            self.stopTailTask = nil
+            self.finalizeStoppedRecording()
+        }
+    }
+
+    private func finalizeStoppedRecording() {
         let samples = recorder.stop()
+        let peak = recorder.peak
         guard samples.count >= Self.minimumSamples else {
             Log.app.info("discarding: only \(samples.count, privacy: .public) samples")
             discardLiveRecording()
@@ -535,8 +561,6 @@ final class DictationController: ObservableObject {
             discardLiveRecording(message: "Heard nothing — check mic input device")
             return
         }
-        phase = .transcribing
-        overlay.show(phase: .transcribing)
         liveInput?.finish()
         liveInput = nil
         let streamingTask = liveTask

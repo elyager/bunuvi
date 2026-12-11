@@ -11,7 +11,7 @@ final class DictationControllerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.dictationMode = .live
         let recorder = FakeRecorder()
-        let controller = DictationController(defaults: defaults, recorder: recorder, captureLiveInsertion: { nil })
+        let controller = DictationController(defaults: defaults, recorder: recorder, stopTailDuration: .zero, captureLiveInsertion: { nil })
         controller.phase = .recording
 
         await controller.receiveLiveTranscription("First words")
@@ -31,12 +31,71 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .idle)
     }
 
+    func testStopTailKeepsRecorderRunningBrieflyToCaptureFinalWord() async throws {
+        XCTAssertGreaterThan(DictationController.defaultStopTailDuration, .zero)
+        XCTAssertLessThanOrEqual(AudioRecorder.tapBufferSize, 1024)
+
+        let suite = "StopTailTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.dictationMode = .live
+
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.5))
+        let stub = StubTranscriber(output: "hello world")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        try await router.prepare()
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            autoTranscriber: router,
+            stopTailDuration: .milliseconds(80),
+            captureLiveInsertion: { nil }
+        )
+        controller.phase = .recording
+
+        controller.holdShortcutPressed()
+        // UI transitions immediately to .transcribing while the recorder keeps capturing the tail.
+        XCTAssertEqual(controller.phase, .transcribing)
+        XCTAssertEqual(recorder.stops, 0)
+
+        // Pressing the shortcut again during the tail must not double-stop.
+        controller.holdShortcutPressed()
+        XCTAssertEqual(recorder.stops, 0)
+
+        // Simulate final-word samples arriving during the tail window.
+        recorder.samplesToReturn.append(contentsOf: Array(repeating: 0.3, count: Int(AudioRecorder.sampleRate * 0.1)))
+
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(recorder.stops, 1)
+        XCTAssertEqual(recorder.stoppedSampleCount, Int(AudioRecorder.sampleRate * 0.6))
+        let transcribedCount = await stub.lastSampleCount
+        XCTAssertEqual(transcribedCount, Int(AudioRecorder.sampleRate * 0.6))
+    }
+
+    private actor StubTranscriber: Transcriber {
+        let output: String
+        private(set) var lastSampleCount = 0
+        init(output: String) { self.output = output }
+        func prepare() async throws {}
+        func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+            lastSampleCount = samples.count
+            return output
+        }
+    }
+
     private final class FakeRecorder: DictationAudioRecording {
         var peak: Float = 0.1
         var stops = 0
+        var samplesToReturn: [Float] = []
+        var stoppedSampleCount = 0
         var levelPublisher: AnyPublisher<Float, Never> { Just(0).eraseToAnyPublisher() }
         func start(onSamples: (@Sendable ([Float]) -> Void)?) { }
-        func stop() -> [Float] { stops += 1; return [] }
+        func stop() -> [Float] {
+            stops += 1
+            stoppedSampleCount = samplesToReturn.count
+            return samplesToReturn
+        }
     }
 
     func testBusyDictationPreservesActiveAndSavedConfiguration() async throws {

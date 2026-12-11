@@ -137,7 +137,7 @@ enum LiveInsertionBenchmark {
                 defer { defaults.removePersistentDomain(forName: suite) }
                 defaults.dictationMode = .live
                 let recorder = VerificationRecorder()
-                let controller = DictationController(defaults: defaults, recorder: recorder, captureLiveInsertion: { nil })
+                let controller = DictationController(defaults: defaults, recorder: recorder, stopTailDuration: .zero, captureLiveInsertion: { nil })
                 controller.phase = .recording
                 await controller.receiveLiveTranscription("First words")
                 records.append(["case": "refused-delivery-keeps-listening", "passed": controller.phase == .recording && recorder.stops == 0])
@@ -151,7 +151,7 @@ enum LiveInsertionBenchmark {
                 other.string = "Before: replace :after"
                 other.setSelectedRange((other.string as NSString).range(of: "replace"))
                 let liveRecorder = VerificationRecorder()
-                let liveController = DictationController(defaults: defaults, recorder: liveRecorder)
+                let liveController = DictationController(defaults: defaults, recorder: liveRecorder, stopTailDuration: .zero)
                 liveController.phase = .recording
                 for text in ["Live", "Live text in the selected input"] {
                     await liveController.receiveLiveTranscription(text)
