@@ -100,12 +100,6 @@ final class LiveStreamingTranscriberTests: XCTestCase {
         XCTAssertEqual(prepareCount, 2)
     }
 
-    func testLiveStreamingFactorySupportsCohereNanoAcrossLanguages() throws {
-        for language in DictationLanguage.allCases {
-            _ = try LiveStreamingTranscriber.make(engine: .cohereTranscribe2Nano, language: language)
-        }
-    }
-
     enum TestError: Error { case backlog }
 
     final class TextBox: @unchecked Sendable {

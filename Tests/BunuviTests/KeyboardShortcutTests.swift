@@ -40,20 +40,4 @@ final class KeyboardShortcutTests: XCTestCase {
         defaults.handsFreeShortcut = custom
         XCTAssertEqual(defaults.handsFreeShortcut, custom)
     }
-
-    func testUnavailableSavedModelFallsBackToSupportedBunuviEngine() {
-        let suiteName = "RetiredModelTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        for retiredModel in ["parakeet", "parakeetRedux", "whistle", "whisper", "qwen", "retired-model"] {
-            defaults.set(retiredModel, forKey: SettingsKeys.engine)
-            XCTAssertEqual(defaults.engine, .parakeetUltra, retiredModel)
-        }
-        defaults.set("cohereTranscribe2", forKey: SettingsKeys.engine)
-        XCTAssertEqual(defaults.engine, .cohereTranscribe2Nano)
-
-        defaults.engine = .cohereTranscribe2Nano
-        XCTAssertEqual(defaults.engine, .cohereTranscribe2Nano)
-    }
 }

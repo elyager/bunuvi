@@ -1,11 +1,8 @@
 import Foundation
 
 package protocol Transcriber: AnyObject {
-    /// Loads models into memory (downloading them first if needed). Safe to call repeatedly.
     func prepare() async throws
-    /// Transcribes 16kHz mono Float32 samples.
     func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String
-    /// Updates custom vocabulary terms used for decoder-time biasing or rescoring.
     func updateVocabulary(_ terms: [String]) async
 }
 
@@ -19,8 +16,8 @@ package enum TranscriberError: LocalizedError {
 
     package var errorDescription: String? {
         switch self {
-        case .modelLoadFailed(let detail): return "Model load failed: \(detail)"
-        case .inferenceFailed(let detail): return "Transcription failed: \(detail)"
+        case .modelLoadFailed(let detail): "Model load failed: \(detail)"
+        case .inferenceFailed(let detail): "Transcription failed: \(detail)"
         }
     }
 }
@@ -36,9 +33,9 @@ package enum ModelStorage {
 
 package func makeTranscriber(for engine: Engine) -> Transcriber {
     switch engine {
-    case .cohereTranscribe2: return CohereTranscriber(variant: .standard)
-    case .cohereTranscribe2Nano: return CohereTranscriber(variant: .nano)
-    case .parakeetUltra: return UltraTranscriber()
-    case .qwen: return QwenTranscriber()
+    case .cohereTranscribe2: CohereTranscriber(variant: .standard)
+    case .cohereTranscribe2Nano: CohereTranscriber(variant: .nano)
+    case .parakeetUltra: UltraTranscriber()
+    case .qwen: QwenTranscriber()
     }
 }

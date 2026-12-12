@@ -1,7 +1,7 @@
-import SpeechCore
 import Foundation
+import SpeechCore
 
-/// Owns one prepared session and starts a fresh one for each subsequent dictation.
+/// Owns one prepared streaming session and starts a fresh one for each dictation.
 actor LiveStreamingTranscriber {
     private let engine: any StreamingTranscriber
     private let relay = PartialRelay()
@@ -9,21 +9,6 @@ actor LiveStreamingTranscriber {
     private var running = false
 
     init(engine: any StreamingTranscriber) { self.engine = engine }
-
-    static func make(engine: LiveEngine = .native, language: DictationLanguage) throws -> LiveStreamingTranscriber {
-        switch engine {
-        case .cohereTranscribe2Nano:
-            return LiveStreamingTranscriber(engine: CohereStreamingTranscriber(language: language))
-        case .native:
-            if language == .auto {
-                return LiveStreamingTranscriber(engine: NemotronStreamingTranscriber())
-            }
-            guard #available(macOS 26, *) else {
-                throw TranscriberError.modelLoadFailed("English and Spanish live streaming require macOS 26 or newer")
-            }
-            return LiveStreamingTranscriber(engine: AppleStreamingTranscriber(language: language.rawValue))
-        }
-    }
 
     func prepare() async throws {
         guard !prepared else { return }
@@ -49,16 +34,10 @@ actor LiveStreamingTranscriber {
             }
             try Task.checkCancellation()
             let text = try await engine.finish()
-            relay.set(nil)
-            await engine.cleanup()
-            prepared = false
-            running = false
+            await reset()
             return text
         } catch {
-            relay.set(nil)
-            await engine.cleanup()
-            prepared = false
-            running = false
+            await reset()
             throw error
         }
     }
@@ -69,21 +48,15 @@ actor LiveStreamingTranscriber {
         prepared = false
     }
 
-    /// Model callbacks can arrive on another actor. Forward them in callback order.
+    private func reset() async {
+        await cleanup()
+        running = false
+    }
+
     private final class PartialRelay: @unchecked Sendable {
         private let lock = NSLock()
         private var callback: (@Sendable (String) -> Void)?
-
-        func set(_ callback: (@Sendable (String) -> Void)?) {
-            lock.lock()
-            defer { lock.unlock() }
-            self.callback = callback
-        }
-
-        func send(_ text: String) {
-            lock.lock()
-            defer { lock.unlock() }
-            callback?(text)
-        }
+        func set(_ cb: (@Sendable (String) -> Void)?) { lock.withLock { callback = cb } }
+        func send(_ text: String) { lock.withLock { callback?(text) } }
     }
 }

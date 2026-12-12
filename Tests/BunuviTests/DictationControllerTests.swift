@@ -102,18 +102,8 @@ final class DictationControllerTests: XCTestCase {
         try withController { controller, defaults in
             for phase in [DictationController.Phase.loadingModel, .recording, .transcribing] {
                 controller.phase = phase
-
-                controller.engine = .cohereTranscribe2Nano
-                controller.liveEngine = .cohereTranscribe2Nano
-                controller.language = .en
                 controller.mode = .live
 
-                XCTAssertEqual(controller.engine, .parakeetUltra)
-                XCTAssertEqual(controller.liveEngine, .native)
-                XCTAssertEqual(controller.language, .es)
-                XCTAssertEqual(defaults.engine, .parakeetUltra)
-                XCTAssertEqual(defaults.liveEngine, .native)
-                XCTAssertEqual(defaults.language, .es)
                 XCTAssertEqual(controller.mode, .standard)
                 XCTAssertEqual(defaults.dictationMode, .standard)
                 XCTAssertEqual(controller.phase, phase)
@@ -123,22 +113,14 @@ final class DictationControllerTests: XCTestCase {
         }
     }
 
-    func testLiveModeRoundTripsWithoutChangingSavedBatchModelOrLanguage() throws {
+    func testLiveModeRoundTrips() throws {
         let suite = "LiveSettingsTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.engine = .parakeetUltra
-        defaults.language = .es
         XCTAssertEqual(defaults.dictationMode, .standard)
         defaults.dictationMode = .live
-        defaults.liveEngine = .cohereTranscribe2Nano
         let controller = DictationController(defaults: defaults)
         XCTAssertEqual(controller.mode, .live)
-        XCTAssertEqual(controller.engine, .parakeetUltra)
-        XCTAssertEqual(controller.liveEngine, .cohereTranscribe2Nano)
-        XCTAssertEqual(controller.language, .es)
-        XCTAssertTrue(LiveEngine.cohereTranscribe2Nano.summary(for: .auto).contains("Cohere 2.0 Nano"))
-        XCTAssertTrue(LiveEngine.cohereTranscribe2Nano.summary(for: .es).contains("Español"))
     }
 
     func testRecordingRejectsShortcutResetAndCapture() async throws {
@@ -180,12 +162,49 @@ final class DictationControllerTests: XCTestCase {
         }
     }
 
+    func testTranscriptionMetadataFormatsSummaryAndPopulatesAfterTranscription() async throws {
+        let withLanguage = DictationController.TranscriptionMetadata(
+            modelName: "Cohere 2.0 Nano",
+            detectedLanguage: .english
+        )
+        XCTAssertEqual(withLanguage.displaySummary, "Cohere 2.0 Nano · EN")
+
+        let unknownLanguage = DictationController.TranscriptionMetadata(
+            modelName: "Parakeet Ultra",
+            detectedLanguage: .unknown
+        )
+        XCTAssertEqual(unknownLanguage.displaySummary, "Parakeet Ultra")
+
+        let suite = "MetadataTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.dictationMode = .live
+
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "This is a quick English test.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        try await router.prepare()
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            captureLiveInsertion: { nil }
+        )
+        controller.phase = .recording
+        controller.holdShortcutPressed()
+
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(controller.lastTranscription, "This is a quick English test.")
+        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, Engine.cohereTranscribe2Nano.shortDisplayName)
+        XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .english)
+    }
+
     private func withController(_ body: (DictationController, UserDefaults) throws -> Void) throws {
         let suiteName = "DictationControllerTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        defaults.engine = .parakeetUltra
-        defaults.language = .es
         defaults.holdShortcut = KeyboardShortcut(modifierKeyCodes: [59], keyCode: 36)
         defaults.handsFreeShortcut = KeyboardShortcut(modifierKeyCodes: [55, 58], keyCode: 49)
 

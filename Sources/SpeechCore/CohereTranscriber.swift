@@ -7,10 +7,7 @@ package actor CohereTranscriber: Transcriber {
         case nano = "cohereTranscribe2Nano"
 
         package var modelID: String {
-            switch self {
-            case .standard: return "mlx-community/cohere-transcribe-2.0-8bit"
-            case .nano: return "mlx-community/cohere-transcribe-2.0-nano-8bit"
-            }
+            self == .standard ? "mlx-community/cohere-transcribe-2.0-8bit" : "mlx-community/cohere-transcribe-2.0-nano-8bit"
         }
     }
 
@@ -22,27 +19,19 @@ package actor CohereTranscriber: Transcriber {
     private var vocabulary: [String] = []
     private var syncedVocabulary: [String]?
 
-    package init(variant: Variant) {
-        self.variant = variant
-    }
-
-    deinit {
-        if let process, process.isRunning {
-            process.terminate()
-        }
-    }
+    package init(variant: Variant) { self.variant = variant }
+    deinit { if let process, process.isRunning { process.terminate() } }
 
     package static func resolvePythonURL() -> URL? {
         if let envPath = ProcessInfo.processInfo.environment["BUNUVI_MLX_AUDIO_PYTHON"],
            FileManager.default.isExecutableFile(atPath: envPath) {
             return URL(fileURLWithPath: envPath)
         }
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let candidates = [
-            URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent(".build/mlx-audio-venv/bin/python3"),
-            ModelStorage.directory.deletingLastPathComponent()
-                .appendingPathComponent("mlx-audio-venv/bin/python3"),
+            repoRoot.appendingPathComponent(".build/mlx-audio-venv/bin/python3"),
+            ModelStorage.directory.deletingLastPathComponent().appendingPathComponent("mlx-audio-venv/bin/python3"),
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
@@ -64,23 +53,18 @@ package actor CohereTranscriber: Transcriber {
         env["HF_HUB_DISABLE_XET"] = env["HF_HUB_DISABLE_XET"] ?? "1"
         proc.environment = env
 
-        let stdinPipe = Pipe()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
+        let stdinPipe = Pipe(), stdoutPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe
-        proc.standardError = stderrPipe
+        proc.standardError = Pipe()
 
-        do {
-            try proc.run()
-        } catch {
-            throw TranscriberError.modelLoadFailed("Could not launch Cohere worker: \(error.localizedDescription)")
-        }
+        do { try proc.run() }
+        catch { throw TranscriberError.modelLoadFailed("Could not launch Cohere worker: \(error.localizedDescription)") }
 
-        self.process = proc
-        self.stdinHandle = stdinPipe.fileHandleForWriting
-        self.stdoutHandle = stdoutPipe.fileHandleForReading
-        self.stdoutBuffer = Data()
+        process = proc
+        stdinHandle = stdinPipe.fileHandleForWriting
+        stdoutHandle = stdoutPipe.fileHandleForReading
+        stdoutBuffer = Data()
 
         let response = try readResponseLine()
         if let error = response["error"] as? String {
@@ -101,22 +85,8 @@ package actor CohereTranscriber: Transcriber {
         syncVocabularyIfNeeded()
     }
 
-    private func syncVocabularyIfNeeded() {
-        guard let process, process.isRunning, let stdinHandle, syncedVocabulary != vocabulary else { return }
-        let request: [String: Any] = ["type": "set_vocabulary", "terms": vocabulary]
-        guard var payload = try? JSONSerialization.data(withJSONObject: request) else { return }
-        payload.append(10)
-        do {
-            try stdinHandle.write(contentsOf: payload)
-            _ = try readResponseLine()
-            syncedVocabulary = vocabulary
-        } catch {
-            Log.asr.error("Cohere vocabulary sync failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-        guard let process, process.isRunning, let stdinHandle else {
+        guard let process, process.isRunning else {
             throw TranscriberError.modelLoadFailed("Cohere model not prepared")
         }
         guard !samples.isEmpty else { return "" }
@@ -126,33 +96,42 @@ package actor CohereTranscriber: Transcriber {
         defer { try? FileManager.default.removeItem(at: tempURL) }
         try samples.withUnsafeBytes { try Data($0).write(to: tempURL) }
 
-        let request: [String: Any] = ["samples": tempURL.path, "language": language.rawValue]
-        var payload = try JSONSerialization.data(withJSONObject: request)
-        payload.append(10)
-        try stdinHandle.write(contentsOf: payload)
-
-        let response = try readResponseLine()
-        if let error = response["error"] as? String {
-            throw TranscriberError.inferenceFailed(error)
-        }
+        let response = try send(["samples": tempURL.path, "language": language.rawValue])
+        if let error = response["error"] as? String { throw TranscriberError.inferenceFailed(error) }
         guard let text = response["text"] as? String else {
             throw TranscriberError.inferenceFailed("Missing transcript in Cohere worker response")
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func readResponseLine() throws -> [String: Any] {
-        guard let stdoutHandle else {
-            throw TranscriberError.inferenceFailed("Cohere worker pipe closed")
+    private func syncVocabularyIfNeeded() {
+        guard let process, process.isRunning, syncedVocabulary != vocabulary else { return }
+        do {
+            _ = try send(["type": "set_vocabulary", "terms": vocabulary])
+            syncedVocabulary = vocabulary
+        } catch {
+            Log.asr.error("Cohere vocabulary sync failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func send(_ request: [String: Any]) throws -> [String: Any] {
+        guard let stdinHandle else { throw TranscriberError.inferenceFailed("Cohere worker pipe closed") }
+        var payload = try JSONSerialization.data(withJSONObject: request)
+        payload.append(10)
+        try stdinHandle.write(contentsOf: payload)
+        return try readResponseLine()
+    }
+
+    private func readResponseLine() throws -> [String: Any] {
+        guard let stdoutHandle else { throw TranscriberError.inferenceFailed("Cohere worker pipe closed") }
         while true {
             if let newline = stdoutBuffer.firstIndex(of: 10) {
                 let lineData = stdoutBuffer.prefix(upTo: newline)
                 stdoutBuffer.removeSubrange(stdoutBuffer.startIndex...newline)
-                guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                    continue
+                if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+                    return obj
                 }
-                return obj
+                continue
             }
             let chunk = stdoutHandle.availableData
             if chunk.isEmpty {
@@ -164,13 +143,8 @@ package actor CohereTranscriber: Transcriber {
     }
 
     private func stopProcess() {
-        if let process, process.isRunning {
-            process.terminate()
-        }
-        process = nil
-        stdinHandle = nil
-        stdoutHandle = nil
-        stdoutBuffer = Data()
-        syncedVocabulary = nil
+        if let process, process.isRunning { process.terminate() }
+        process = nil; stdinHandle = nil; stdoutHandle = nil
+        stdoutBuffer = Data(); syncedVocabulary = nil
     }
 }

@@ -1,95 +1,65 @@
 # Bunuvi
 
-A small, local dictation app for macOS. Hold Right Option, speak, and release,
-or press Fn+Space once to start hands-free dictation and again to stop.
-The text appears at your cursor.
+A small, local dictation app for macOS.
 
-- Menu bar controls for shortcuts, language, speech model, and dictation mode.
-- Local batch transcription with Parakeet Ultra or Qwen3-ASR 1.7B (8-bit).
-- Optional live dictation with Apple Speech (macOS 26+) or Nemotron for mixed speech.
-- A local correction dictionary that learns recurring edits.
+## Usage
+
+- **Hold to talk** (`Right Option`): hold, speak, and release to insert text at your cursor.
+- **Hands-free** (`Fn+Space`): press once to start and again to stop.
+- **Remember word** (`Control+Option+W`): highlight a word or short phrase in any app to add it to **My words**.
+
+Click any shortcut in the menu bar panel to rebind it, or use **Reset** to restore defaults.
+
+- **After recording** (default): transcribes locally after you stop, pastes into the focused field, and restores your previous clipboard (or leaves the text on the clipboard if no field is focused).
+- **Live streaming** (Settings → Dictation): updates text in place via Accessibility (or keyboard selection/paste fallback). Either shortcut toggles start/stop; listening continues if you edit or switch apps.
+- Both modes cap recordings at 2 minutes and capture a 350 ms stop-tail to avoid clipping the final word.
+- **My words**: saved words/phrases boost recognition during transcription. With **Auto-save when I fix pasted text** enabled, Bunuvi watches edited insertions for 2 minutes to learn recurring corrections automatically.
+- **Auto-updates**: powered by Sparkle 2 (optional beta channel in Settings).
 
 ## Requirements
 
+**To run:**
 - Apple Silicon Mac, macOS 14+
-- Xcode 26+ with Swift 6.2+ and the Metal Toolchain installed (required to build
-  Qwen’s MLX shaders; command line tools alone are insufficient)
+- Optional (recommended for Cohere 2.0 Nano): Python 3.13+ with `mlx-audio` via `make setup-mlx-audio` (or `BUNUVI_MLX_AUDIO_PYTHON`). Without it, Bunuvi falls back to Parakeet Ultra (batch) and Nemotron 3.5 (live).
+
+**To build from source:**
+- Xcode 26+ (macOS 26 SDK) with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 
 ## Build & run
 
 ```sh
-make run        # builds, signs, launches from .build/
+make setup-mlx-audio  # one-time Python venv for Cohere 2.0 Nano (8-bit)
+make run              # build, bundle, sign, and launch from .build/release/
 ```
 
-If Xcode reports a missing Metal Toolchain, install it once with
-`xcodebuild -downloadComponent MetalToolchain`.
+Other targets: `make install` (copies to `/Applications`), `make stop`, `make check` (runs `BunuviTests`, `ModelLabTests`, and Python benchmark tests).
 
-Run these commands from this checkout. `make install` installs to `/Applications`;
-`make stop` quits the app.
+**First launch:**
+1. Grant **Microphone** and **Accessibility** permissions from the menu bar panel (Bunuvi detects changes automatically).
+2. Wait for **Ready to dictate**; use **Try again** if model loading fails.
 
-First launch:
+Models download once and run locally afterward:
+- **Cohere 2.0 Nano (8-bit)**: `mlx-community/cohere-transcribe-2.0-nano-8bit` (Hugging Face cache, via local `mlx-audio` worker in `.build/mlx-audio-venv`, `~/Library/Application Support/Bunuvi/mlx-audio-venv`, or `BUNUVI_MLX_AUDIO_PYTHON`).
+- **Parakeet Ultra**: pinned Core ML snapshot (~600 MB) in `~/Library/Application Support/Bunuvi/models/`.
+- **Nemotron 3.5** (live fallback): `mlx-community/nemotron-3.5-asr-streaming-0.6b` (Hugging Face cache).
 
-1. The menu bar panel opens automatically. Use **Enable** beside Microphone and
-   Accessibility to grant access. Permission rows disappear when enabled.
-2. Wait for **Ready to dictate**, then click into a text field and use a shortcut.
-   Leave Bunuvi running while granting permissions; it detects changes automatically.
-3. If the speech model fails to load, use **Try again** in the panel.
-
-Parakeet Ultra downloads its pinned Core ML snapshot (~600 MB) on first use
-into `~/Library/Application Support/Bunuvi/models/`. Qwen downloads its 8-bit
-weights from [mlx-community/Qwen3-ASR-1.7B-8bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit)
-into the Hugging Face cache. Allow several GB of disk space and memory for Qwen.
-After downloading, both transcribe locally. The panel shows preparation status
-and offers **Try again** if loading fails. No Python or external native runtime
-installation is needed.
-
-`make build` uses `xcodebuild` to compile the app and MLX Metal shaders, then stages
-the executable and resource bundles in `.build/release`. Keep the bundles beside
-the executable when using the headless command; `make bundle` includes them in the app.
-
-Local builds use ad-hoc signing. No Apple account, signing certificate, or paid
-developer membership is required, and you do not need to sign out of Xcode.
-Microphone and Accessibility permissions still need to be granted; Accessibility
-permission may need to be granted again after a rebuild.
-
-To use your own installed signing certificate instead:
-
-```sh
-make run SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
-```
-
-Release DMGs require an explicit `RELEASE_SIGNING_IDENTITY`; see the release guide.
+Local builds auto-select an installed `Developer ID Application` or `Apple Development` certificate, falling back to ad-hoc (`-`). Override with `SIGNING_IDENTITY="..."`. Accessibility permission may need to be re-granted after a rebuild.
 
 ## Architecture
 
-The Swift package has three targets:
+Three Swift targets in [Package.swift](Package.swift):
 
-- `Sources/Bunuvi/`: menu bar UI, dictation lifecycle, shortcuts, text insertion,
-  and correction learning. `Diagnostics/` holds the insertion verification tools.
-- `Sources/SpeechCore/`: shared audio capture, model types, and batch/streaming adapters.
-- `Sources/ModelLab/`: the independent comparison app and benchmark workers.
+- `Sources/Bunuvi/`: menu bar UI (`DictationPanel`), dictation lifecycle (`DictationController`), global shortcuts (`HotkeyMonitor`), text insertion (`TextInserter`, `LiveTextInsertion`), vocabulary/learning (`CorrectionDictionary`, `CorrectionMonitor`), Sparkle updates (`UpdaterController`), and `Diagnostics/`.
+- `Sources/SpeechCore/`: 16 kHz mono audio capture (`AudioRecorder`), automatic batch router (`AutoTranscriber`), vocabulary rescoring (`ConfidenceVocabularyRescorer`), batch adapters (`CohereTranscriber` + bundled `cohere_server.py`, `UltraTranscriber`/`ParakeetTranscriber`, legacy `QwenTranscriber`), and streaming adapters (`CohereStreamingTranscriber`, `NemotronStreamingTranscriber`, `AppleStreamingTranscriber`).
+- `Sources/ModelLab/`: standalone model comparison app and benchmark workers.
 
-`DictationController` connects shortcuts, recording, transcription, and insertion.
-Batch dictation transcribes after recording; live dictation updates the focused
-field as speech arrives. Both use the shared speech adapters.
+**Automatic routing:**
+- **Batch (`AutoTranscriber`)**: clips `< 45s` use Cohere 2.0 Nano; clips `≥ 45s` start with Parakeet Ultra (Core ML) and escalate to Cohere 2.0 Nano if Spanish or mixed ES/EN is detected, with automatic fallback in either direction.
+- **Live**: Cohere 2.0 Nano rolling-prefix streaming, with automatic fallback to Nemotron 3.5.
 
-`Resources/` contains app metadata and the icon. Generate the icon with
-`swift Scripts/make-icon.swift`; packaging scripts live in `Scripts/`.
-
-## Verification
-
-```sh
-make check
-```
-
-This runs both Swift test targets and the Python benchmark tests. Python 3 is
-needed for the benchmark tests, but not for building or running the app.
-Run `make test`, `make test-model-lab`, or `make test-benchmarks` for a single suite.
+`Resources/` contains app metadata, entitlements, and the icon (`swift Scripts/make-icon.swift`). Packaging and release scripts live in `Scripts/` (`make-dmg.sh`, `release.sh`).
 
 ## Documentation
 
-- [Using Bunuvi](docs/usage.md): shortcuts, live insertion, and correction learning.
-- [Benchmarks and Model Lab](Benchmarks/README.md): comparisons, metrics, CLI tests,
-  diagnostics, and debug logging.
-- [Direct download releases](docs/releasing.md): DMG packaging and notarization.
-- [Linux migration](docs/linux-migration.md): portability assessment and future work.
+- [Benchmarks & Model Lab](Benchmarks/README.md): comparison app, CLI benchmarks, diagnostics, and debug logs.
+- [Releasing](docs/releasing.md): Developer ID signing, notarization, DMG packaging, and Sparkle releases.

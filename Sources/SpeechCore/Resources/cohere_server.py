@@ -12,7 +12,6 @@ MODELS = {
 
 
 def _encode_tokens(tokenizer, text):
-    """Returns (token_ids, token_pieces) for either HuggingFace tokenizers.Tokenizer or SentencePiece wrapper."""
     enc = tokenizer.encode(text, add_special_tokens=False)
     if hasattr(enc, 'ids'):
         ids = [int(i) for i in enc.ids]
@@ -23,90 +22,50 @@ def _encode_tokens(tokenizer, text):
     return ids, pieces
 
 
-def _vocab_size(tokenizer):
-    if hasattr(tokenizer, 'get_vocab_size'):
-        return int(tokenizer.get_vocab_size())
-    return int(tokenizer.vocab_size)
-
-
-def _unk_token_id(tokenizer):
-    if hasattr(tokenizer, 'unk_token_id'):
-        return tokenizer.unk_token_id
-    if hasattr(tokenizer, 'token_to_id'):
-        return tokenizer.token_to_id('<unk>')
-    return None
-
-
 class VocabularyBiaser:
-    """Precomputed prefix-trie logit biaser for Cohere Transcribe 2.0 (v2 & v1) decoding."""
+    """Precomputed prefix-trie logit biaser for Cohere Transcribe 2.0 decoding."""
 
     def __init__(self, tokenizer, mx, np, root_boost=3.5, continuation_boost=5.0):
-        self._tokenizer = tokenizer
-        self._mx = mx
-        self._np = np
+        self._tokenizer, self._mx, self._np = tokenizer, mx, np
         self._root_boost = float(root_boost)
         self._continuation_boost = float(continuation_boost)
-        self._terms = []
-        self._children = [{}]
-        self._node_boosts = [{}]
-        self._bias_cache = {}
-        self._dtype = None
-        self._root_np = None
+        self._terms, self._children, self._node_boosts = [], [{}], [{}]
+        self._bias_cache, self._dtype, self._root_np = {}, None, None
         self.root_bias = None
         self.is_active = False
 
     def set_vocabulary(self, terms):
-        cleaned = []
-        seen = set()
+        cleaned, seen = [], set()
         for raw in (terms or []):
             term = str(raw).strip()
-            if len(term) < 2:
-                continue
             key = term.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            cleaned.append(term)
-
+            if len(term) >= 2 and key not in seen:
+                seen.add(key)
+                cleaned.append(term)
         if cleaned == self._terms:
             return len(self._terms)
 
-        self._terms = cleaned
-        self._children = [{}]
-        self._node_boosts = [{}]
-        self._bias_cache = {}
-        self._root_np = None
-        self.root_bias = None
-        self.is_active = False
-
+        self._terms, self._children, self._node_boosts = cleaned, [{}], [{}]
+        self._bias_cache, self._root_np, self.root_bias, self.is_active = {}, None, None, False
         if not cleaned or self._tokenizer is None:
             return 0
 
-        unk_id = _unk_token_id(self._tokenizer)
-        vocab_size = _vocab_size(self._tokenizer)
+        tok = self._tokenizer
+        unk_id = getattr(tok, 'unk_token_id', None)
+        if unk_id is None and hasattr(tok, 'token_to_id'):
+            unk_id = tok.token_to_id('<unk>')
+        vocab_size = int(tok.get_vocab_size() if hasattr(tok, 'get_vocab_size') else tok.vocab_size)
         inserted = 0
 
         for term in cleaned:
-            token_ids, pieces = _encode_tokens(self._tokenizer, term)
-            if not token_ids:
+            token_ids, pieces = _encode_tokens(tok, term)
+            if not token_ids or any(tid < 0 or tid >= vocab_size for tid in token_ids) or (unk_id is not None and unk_id in token_ids):
                 continue
-            if any(tid < 0 or tid >= vocab_size for tid in token_ids):
-                continue
-            if unk_id is not None and unk_id in token_ids:
-                continue
-
             node = 0
             for idx, (tid, piece) in enumerate(zip(token_ids, pieces)):
-                if idx == 0:
-                    stripped = piece.lstrip('\u2581 ')
-                    boost = 1.0 if (len(stripped) <= 1 and len(token_ids) > 1) else self._root_boost
-                else:
-                    boost = self._continuation_boost
-
-                boosts = self._node_boosts[node]
-                if boost > boosts.get(tid, 0.0):
-                    boosts[tid] = boost
-
+                boost = (1.0 if (len(piece.lstrip('\u2581 ')) <= 1 and len(token_ids) > 1) else self._root_boost) if idx == 0 else self._continuation_boost
+                if boost > self._node_boosts[node].get(tid, 0.0):
+                    self._node_boosts[node][tid] = boost
                 nxt = self._children[node].get(tid)
                 if nxt is None:
                     nxt = len(self._children)
@@ -130,7 +89,7 @@ class VocabularyBiaser:
         return inserted
 
     def ensure_dtype(self, dtype):
-        if self._dtype is not None and self._dtype == dtype:
+        if self._dtype == dtype:
             return
         self._dtype = dtype
         self.root_bias = self._mx.array(self._root_np).astype(dtype)
@@ -138,12 +97,10 @@ class VocabularyBiaser:
         self._bias_cache = {0: self.root_bias}
 
     def advance(self, state, token_id):
-        nxt = self._children[state].get(token_id)
-        if nxt is not None and self._node_boosts[nxt]:
-            return nxt
-        nxt = self._children[0].get(token_id)
-        if nxt is not None and self._node_boosts[nxt]:
-            return nxt
+        for parent in (state, 0):
+            nxt = self._children[parent].get(token_id)
+            if nxt is not None and self._node_boosts[nxt]:
+                return nxt
         return 0
 
     def bias_for_node(self, node):
@@ -164,53 +121,36 @@ class VocabularyBiaser:
 
 def transcribe_with_bias(model, samples, language, biaser, mx, np, max_tokens=1024):
     if biaser is None or not biaser.is_active or not hasattr(model, 'prompt_tokens'):
-        result = model.generate(
-            samples,
-            language=language,
-            transcript_mode='verbatim',
-            max_tokens=max_tokens,
-            sample_rate=16000,
-        )
-        return result.text.strip()
+        return model.generate(
+            samples, language=language, transcript_mode='verbatim', max_tokens=max_tokens, sample_rate=16000
+        ).text.strip()
 
-    # Native Cohere Transcribe 2.0 v2 decoding loop with prefix-trie logit biasing.
-    waveform = mx.array(samples, dtype=mx.float32)
-    waveform = model._frontend._normalize_waveform(waveform)
+    waveform = model._frontend._normalize_waveform(mx.array(samples, dtype=mx.float32))
     if waveform.size == 0:
         return ''
 
     prompt = model.prompt_tokens(language or 'auto', 'verbatim')
-    budget = min(
-        max_tokens,
-        model.config.decoder_config.get('max_position_embeddings', 4096) - len(prompt),
-    )
+    budget = min(max_tokens, model.config.decoder_config.get('max_position_embeddings', 4096) - len(prompt))
     chunk_size, search_size, window = 35 * model.sample_rate, 5 * model.sample_rate, 1600
     eos_id = model.config.eos_token_id
     encoder_dtype = model.model['encoder'].subsampler.layers[0].weight.dtype
 
-    texts = []
-    position = 0
+    texts, position = [], 0
     while position < len(waveform):
         end = min(position + chunk_size, len(waveform))
         if end < len(waveform):
-            start = end - search_size
-            candidates = range(start, end - window, window)
             end = min(
-                candidates,
+                range(end - search_size, end - window, window),
                 key=lambda i: float(mx.mean(waveform[i : i + window] ** 2).item()),
             )
         features, lengths = model._frontend([waveform[position:end]])
-        features = features.astype(encoder_dtype)
-        encoded, valid, _ = model.encode(features, lengths, timestamps=False)
+        encoded, valid, _ = model.encode(features.astype(encoder_dtype), lengths, timestamps=False)
         memory = model.model['decoder'].proj(encoded)
-        cache, ids, tokens = model.make_cache(), mx.array([prompt]), []
-        state = 0
+        cache, ids, tokens, state = model.make_cache(), mx.array([prompt]), [], 0
         for _ in range(budget):
-            logits = model.decode(ids, memory, valid, cache)
-            step_logits = logits[:, -1]
+            step_logits = model.decode(ids, memory, valid, cache)[:, -1]
             biaser.ensure_dtype(step_logits.dtype)
-            biased = step_logits + biaser.bias_for_node(state)
-            next_token = mx.argmax(biased, axis=-1)
+            next_token = mx.argmax(step_logits + biaser.bias_for_node(state), axis=-1)
             token = int(next_token.item())
             if token == eos_id:
                 break
@@ -254,16 +194,14 @@ def main():
             if req_type == 'quit':
                 break
             if req_type == 'set_vocabulary':
-                count = biaser.set_vocabulary(req.get('terms') or [])
-                emit({'type': 'vocabulary_updated', 'count': count})
+                emit({'type': 'vocabulary_updated', 'count': biaser.set_vocabulary(req.get('terms') or [])})
                 continue
             if 'vocabulary' in req:
                 biaser.set_vocabulary(req.get('vocabulary') or [])
-            samples_path = Path(req['samples'])
             language = req.get('language', 'auto')
             if language not in ('auto', 'en', 'es'):
                 language = 'auto'
-            samples = np.fromfile(samples_path, dtype='<f4')
+            samples = np.fromfile(Path(req['samples']), dtype='<f4')
             if not len(samples):
                 emit({'text': ''})
                 continue

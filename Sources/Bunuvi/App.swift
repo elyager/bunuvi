@@ -1,23 +1,21 @@
-import SpeechCore
 import AppKit
 import Combine
 import FluidAudio
+import SpeechCore
 import SwiftUI
 
 @main
 @MainActor
 enum BunuviApp {
     static func main() {
-        if LiveInsertionBenchmark.runIfRequested() || PasteBenchmark.runIfRequested() {
+        if LiveInsertionBenchmark.runIfRequested() {
             NSApplication.shared.run()
             return
         }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        withExtendedLifetime(delegate) {
-            app.run()
-        }
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
@@ -29,8 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private var phaseSubscription: AnyCancellable?
     private var destinationApplication: NSRunningApplication?
-    private var outsideClickMonitor: Any?
-    private var localClickMonitor: Any?
+    private var clickMonitors: [Any] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if SelfTest.runIfRequested() { return }
@@ -55,9 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.action = #selector(togglePanel)
         item.button?.setAccessibilityLabel("Bunuvi")
         statusItem = item
-        phaseSubscription = controller.$phase.sink { [weak self] phase in
-            self?.updateStatusIcon(phase)
-        }
+        phaseSubscription = controller.$phase.sink { [weak self] in self?.updateStatusIcon($0) }
 
         controller.start()
         if !UserDefaults.standard.hasCompletedOnboarding
@@ -67,62 +62,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePanel() {
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            showPanel()
-        }
+        if popover.isShown { popover.performClose(nil) } else { showPanel() }
     }
 
     private func showPanel() {
         guard let button = statusItem?.button else { return }
-        if let app = NSWorkspace.shared.frontmostApplication, app != .current {
-            destinationApplication = app
-        }
+        if let app = NSWorkspace.shared.frontmostApplication, app != .current { destinationApplication = app }
         controller.refreshPermissions()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         NSApp.activate(ignoringOtherApps: true)
-        if outsideClickMonitor == nil {
-            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+        if clickMonitors.isEmpty {
+            let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
                 self?.popover.performClose(nil)
-            }
-            localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-                guard let self else { return event }
-                if event.window != self.popover.contentViewController?.view.window,
+            }) { clickMonitors.append(global) }
+            if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+                if let self, event.window != self.popover.contentViewController?.view.window,
                    event.window != self.statusItem?.button?.window {
                     self.popover.performClose(nil)
                 }
                 return event
-            }
+            }) { clickMonitors.append(local) }
         }
-        // Retain the existing preference so upgrading does not repeat setup.
         UserDefaults.standard.hasCompletedOnboarding = true
     }
 
     func popoverDidClose(_ notification: Notification) {
-        if let outsideClickMonitor {
-            NSEvent.removeMonitor(outsideClickMonitor)
-            self.outsideClickMonitor = nil
-        }
-        if let localClickMonitor {
-            NSEvent.removeMonitor(localClickMonitor)
-            self.localClickMonitor = nil
-        }
+        clickMonitors.forEach(NSEvent.removeMonitor)
+        clickMonitors.removeAll()
         controller.cancelShortcutCapture()
     }
 
     private func updateStatusIcon(_ phase: DictationController.Phase) {
-        let symbol: String
-        switch phase {
-        case .loadingModel: symbol = "hourglass"
-        case .idle: symbol = "text.bubble"
-        case .recording: symbol = "text.bubble.fill"
-        case .transcribing: symbol = "waveform"
+        let symbol = switch phase {
+        case .loadingModel: "hourglass"
+        case .idle: "text.bubble"
+        case .recording: "text.bubble.fill"
+        case .transcribing: "waveform"
         }
         statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Bunuvi")
         statusItem?.button?.image?.isTemplate = true
-        // Give focus back to the destination app when dictation starts.
         if phase == .recording, popover.isShown {
             popover.performClose(nil)
             destinationApplication?.activate(options: [])
@@ -131,31 +111,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 }
 
 /// Headless verification: `Bunuvi --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]`
-/// transcribes the file, prints the result and timing, and exits.
 enum SelfTest {
     @MainActor
     static func runIfRequested() -> Bool {
         let args = CommandLine.arguments
-        guard let flagIndex = args.firstIndex(of: "--transcribe"), args.count > flagIndex + 1 else {
-            return false
-        }
+        guard let flagIndex = args.firstIndex(of: "--transcribe"), args.count > flagIndex + 1 else { return false }
         let engineFlags = ["--cohere-nano", "--ultra"]
         let supportedFlags = Set(["--transcribe", "--lang"] + engineFlags)
-        let chosenEngineFlags = engineFlags.filter { args.contains($0) }
         guard args.dropFirst().filter({ $0.hasPrefix("--") }).allSatisfy(supportedFlags.contains),
-              chosenEngineFlags.count <= 1 else {
+              engineFlags.filter(args.contains).count <= 1 else {
             fputs("Use --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]\n", stderr)
             exit(2)
         }
         let fileURL = URL(fileURLWithPath: args[flagIndex + 1])
-        let engine: Engine
-        if args.contains("--cohere-nano") { engine = .cohereTranscribe2Nano }
-        else if args.contains("--ultra") { engine = .parakeetUltra }
-        else { engine = .parakeetUltra }
-        var language = DictationLanguage.auto
-        if let langIndex = args.firstIndex(of: "--lang"), args.count > langIndex + 1 {
-            language = DictationLanguage(rawValue: args[langIndex + 1]) ?? .auto
-        }
+        let engine: Engine = args.contains("--cohere-nano") ? .cohereTranscribe2Nano : .parakeetUltra
+        let language = args.firstIndex(of: "--lang").flatMap { args.indices.contains($0 + 1) ? DictationLanguage(rawValue: args[$0 + 1]) : nil } ?? .auto
 
         Task {
             do {
@@ -163,10 +133,8 @@ enum SelfTest {
                 var clock = ContinuousClock.now
                 try await transcriber.prepare()
                 print("prepare(\(engine.rawValue)): \(ContinuousClock.now - clock)")
-
                 let samples = try AudioConverter().resampleAudioFile(fileURL)
                 print("audio: \(Double(samples.count) / AudioRecorder.sampleRate)s")
-
                 clock = ContinuousClock.now
                 let text = try await transcriber.transcribe(samples, language: language)
                 print("transcribe: \(ContinuousClock.now - clock)")

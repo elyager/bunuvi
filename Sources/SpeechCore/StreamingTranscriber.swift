@@ -1,5 +1,4 @@
 import AVFoundation
-import FluidAudio
 import Foundation
 import MLXAudioSTT
 import Speech
@@ -14,8 +13,9 @@ package protocol StreamingTranscriber: Actor {
 }
 
 package enum StreamingAudio {
-    package static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                     sampleRate: 16000, channels: 1, interleaved: false)!
+    package static let format = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
+    )!
 
     package static func buffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
         guard !samples.isEmpty,
@@ -30,17 +30,15 @@ package enum StreamingAudio {
 }
 
 package actor NemotronStreamingTranscriber: StreamingTranscriber {
-    package init() {}
     package static let modelID = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
     private var model: NemotronASRModel?
     private var session: NemotronASRStreamSession?
     private var partial: (@Sendable (String) -> Void)?
+    package init() {}
 
     package func prepare(partial: @escaping @Sendable (String) -> Void,
-                 utterance: @escaping @Sendable (String) -> Void) async throws {
-        if model == nil {
-            model = try await NemotronASRModel.fromPretrained(Self.modelID)
-        }
+                         utterance: @escaping @Sendable (String) -> Void) async throws {
+        if model == nil { model = try await NemotronASRModel.fromPretrained(Self.modelID) }
         session = model?.makeStreamSession(language: "auto")
         self.partial = partial
     }
@@ -59,15 +57,10 @@ package actor NemotronStreamingTranscriber: StreamingTranscriber {
         return session.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    package func cleanup() {
-        session = nil
-        partial = nil
-        // Retain the loaded model; each dictation starts with fresh decoder state.
-    }
+    package func cleanup() { session = nil; partial = nil }
 }
 
 /// Rolling-prefix live streaming over Cohere Transcribe 2.0 Nano (8-bit).
-/// Retranscribes accumulated audio at each chunk boundary so context and boundary words stay accurate.
 package actor CohereStreamingTranscriber: StreamingTranscriber {
     package static let defaultChunkSeconds = 2.0
     private let transcriber: any Transcriber
@@ -91,39 +84,26 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
                          utterance: @escaping @Sendable (String) -> Void) async throws {
         try await transcriber.prepare()
         audio.removeAll(keepingCapacity: true)
-        decodedSamples = 0
-        text = ""
-        self.partial = partial
-        self.utterance = utterance
+        decodedSamples = 0; text = ""
+        self.partial = partial; self.utterance = utterance
     }
 
     package func append(_ samples: [Float]) async throws {
         guard !samples.isEmpty else { return }
         audio.append(contentsOf: samples)
-        if audio.count - decodedSamples >= chunkSamples {
-            try await decodePrefix()
-        }
+        if audio.count - decodedSamples >= chunkSamples { try await decodePrefix() }
     }
 
     package func finish() async throws -> String {
         guard !audio.isEmpty else { return "" }
-        if decodedSamples < audio.count || text.isEmpty {
-            try await decodePrefix()
-        }
+        if decodedSamples < audio.count || text.isEmpty { try await decodePrefix() }
         let finalText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !finalText.isEmpty {
-            utterance?(finalText)
-        }
+        if !finalText.isEmpty { utterance?(finalText) }
         return finalText
     }
 
     package func cleanup() {
-        audio.removeAll()
-        decodedSamples = 0
-        text = ""
-        partial = nil
-        utterance = nil
-        // Retain the warm Cohere worker process; each dictation starts with fresh audio.
+        audio.removeAll(); decodedSamples = 0; text = ""; partial = nil; utterance = nil
     }
 
     private func decodePrefix() async throws {
@@ -131,10 +111,7 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         let hypothesis = try await transcriber.transcribe(audio, language: language)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         decodedSamples = count
-        if !hypothesis.isEmpty {
-            text = hypothesis
-            partial?(hypothesis)
-        }
+        if !hypothesis.isEmpty { text = hypothesis; partial?(hypothesis) }
     }
 }
 
@@ -151,16 +128,15 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
     package init(language: String) { self.language = language }
 
     package func prepare(partial: @escaping @Sendable (String) -> Void,
-                 utterance: @escaping @Sendable (String) -> Void) async throws {
+                         utterance: @escaping @Sendable (String) -> Void) async throws {
         guard SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(
                 equivalentTo: Locale(identifier: language == "es" ? "es-MX" : "en-US")) else {
             throw TranscriberError.modelLoadFailed("Apple speech does not support this device or locale")
         }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                                           reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
-        let alreadyReserved = await AssetInventory.reservedLocales.contains(locale)
-        if !alreadyReserved {
+                                            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+        if !(await AssetInventory.reservedLocales.contains(locale)) {
             try await AssetInventory.reserve(locale: locale)
             reservedLocale = locale
         }
@@ -185,9 +161,7 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
         results = Task {
             var segments: [(start: Double, end: Double, text: String)] = []
             for try await result in transcriber.results {
-                let start = result.range.start.seconds
-                let end = CMTimeRangeGetEnd(result.range).seconds
-                // A volatile range replaces its previous hypothesis. Preserve earlier finals.
+                let start = result.range.start.seconds, end = CMTimeRangeGetEnd(result.range).seconds
                 segments.removeAll { $0.start == start || ($0.start < end && $0.end > start) }
                 segments.append((start, end, String(result.text.characters)))
                 segments.sort { $0.start < $1.start }
@@ -202,9 +176,7 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
     }
 
     package func append(_ samples: [Float]) throws {
-        guard let continuation, let format else {
-            throw TranscriberError.modelLoadFailed("Apple speech not prepared")
-        }
+        guard let continuation, let format else { throw TranscriberError.modelLoadFailed("Apple speech not prepared") }
         let input = try StreamingAudio.buffer(samples)
         let buffer: AVAudioPCMBuffer
         if let converter {
@@ -212,13 +184,10 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
                 throw TranscriberError.inferenceFailed("Cannot allocate Apple speech audio")
             }
-            var consumed = false
-            var error: NSError?
+            var consumed = false, error: NSError?
             converter.convert(to: converted, error: &error) { _, status in
                 if consumed { status.pointee = .noDataNow; return nil }
-                consumed = true
-                status.pointee = .haveData
-                return input
+                consumed = true; status.pointee = .haveData; return input
             }
             if let error { throw error }
             guard converted.frameLength > 0 else { return }
@@ -226,12 +195,9 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
         } else { buffer = input }
         switch continuation.yield(AnalyzerInput(buffer: buffer)) {
         case .enqueued: break
-        case .dropped:
-            throw TranscriberError.inferenceFailed("Apple speech input queue overflowed")
-        case .terminated:
-            throw TranscriberError.inferenceFailed("Apple speech input closed early")
-        @unknown default:
-            throw TranscriberError.inferenceFailed("Unknown Apple speech input state")
+        case .dropped: throw TranscriberError.inferenceFailed("Apple speech input queue overflowed")
+        case .terminated: throw TranscriberError.inferenceFailed("Apple speech input closed early")
+        @unknown default: throw TranscriberError.inferenceFailed("Unknown Apple speech input state")
         }
     }
 
@@ -247,11 +213,6 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
         await analyzer?.cancelAndFinishNow()
         results?.cancel()
         if let reservedLocale { _ = await AssetInventory.release(reservedLocale: reservedLocale) }
-        reservedLocale = nil
-        analyzer = nil
-        results = nil
-        continuation = nil
-        converter = nil
-        format = nil
+        reservedLocale = nil; analyzer = nil; results = nil; continuation = nil; converter = nil; format = nil
     }
 }

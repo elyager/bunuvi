@@ -7,15 +7,11 @@ import SpeechCore
 @MainActor
 final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private(set) var canCheckForUpdates = false
-    @Published var automaticallyChecksForUpdates: Bool {
-        didSet {
-            updaterController?.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
-        }
+    @Published var automaticallyChecksForUpdates = false {
+        didSet { updaterController?.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates }
     }
     @Published var includesBetaUpdates: Bool {
-        didSet {
-            UserDefaults.standard.includesBetaUpdates = includesBetaUpdates
-        }
+        didSet { UserDefaults.standard.includesBetaUpdates = includesBetaUpdates }
     }
 
     private var updaterController: SPUStandardUpdaterController?
@@ -24,51 +20,29 @@ final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate {
     var isAvailable: Bool { updaterController != nil }
 
     var versionSummary: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        switch (short, build) {
-        case let (s?, b?) where !s.isEmpty && !b.isEmpty:
-            return "Version \(s) (\(b))"
-        case let (s?, _) where !s.isEmpty:
-            return "Version \(s)"
-        default:
-            return "Development build"
-        }
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        if !short.isEmpty && !build.isEmpty { return "Version \(short) (\(build))" }
+        return short.isEmpty ? "Development build" : "Version \(short)"
     }
 
     override init() {
-        let initialBeta = UserDefaults.standard.includesBetaUpdates
-        self.includesBetaUpdates = initialBeta
-        self.automaticallyChecksForUpdates = false
-
-        let bundle = Bundle.main
-        let isAppBundle = bundle.bundleURL.pathExtension == "app"
-        let feedURL = (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let publicKey = (bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let canStart = isAppBundle && !feedURL.isEmpty && !publicKey.isEmpty
-
-        self.updaterController = nil
+        includesBetaUpdates = UserDefaults.standard.includesBetaUpdates
         super.init()
 
-        if canStart {
-            let controller = SPUStandardUpdaterController(
-                startingUpdater: true,
-                updaterDelegate: self,
-                userDriverDelegate: nil
-            )
-            self.updaterController = controller
-            self.automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
-            self.canCheckSubscription = controller.updater
-                .publisher(for: \.canCheckForUpdates)
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] canCheck in
-                    self?.canCheckForUpdates = canCheck
-                }
-        } else {
+        let info = Bundle.main.infoDictionary
+        let feedURL = (info?["SUFeedURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let publicKey = (info?["SUPublicEDKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard Bundle.main.bundleURL.pathExtension == "app", !feedURL.isEmpty, !publicKey.isEmpty else {
             Log.app.info("Sparkle updater inactive (unbundled or missing SUFeedURL/SUPublicEDKey)")
+            return
         }
+        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        updaterController = controller
+        automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
+        canCheckSubscription = controller.updater.publisher(for: \.canCheckForUpdates)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.canCheckForUpdates = $0 }
     }
 
     func checkForUpdates() {

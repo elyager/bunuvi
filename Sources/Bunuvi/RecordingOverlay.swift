@@ -1,43 +1,44 @@
 import AppKit
 import SwiftUI
 
-/// The floating pill shown at the bottom-center of the screen while
-/// recording or transcribing. Non-activating, click-through, all Spaces.
+/// Floating bottom-center pill shown while recording, transcribing, or displaying status.
 @MainActor
 final class RecordingOverlay {
     private var panel: NSPanel?
     private let model = OverlayModel()
 
-    func show(phase: OverlayModel.Phase, live: Bool = false) {
+    func show(phase: OverlayModel.Phase, live: Bool = false, detail: String? = nil) {
         model.phase = phase
         model.isStreaming = live
-        if panel == nil {
-            panel = makePanel()
+        model.detail = detail
+        if panel == nil { panel = makePanel() }
+        if let panel, let frame = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.minY + 28))
         }
-        position()
         panel?.orderFrontRegardless()
     }
 
-    func update(level: Float) {
-        model.level = level
+    func update(level: Float) { model.level = level }
+    func hide() { panel?.orderOut(nil) }
+
+    func flash(_ message: String, detail: String? = nil, seconds: TimeInterval = 2.2) {
+        flash(.notice(message, detail: detail), seconds: seconds)
     }
 
-    func hide() {
-        panel?.orderOut(nil)
+    func flashCompleted(_ summary: String, seconds: TimeInterval = 1.8) {
+        flash(.completed(summary), seconds: seconds)
     }
 
-    /// Shows a transient message in the pill, then hides it.
-    func flash(_ message: String, seconds: TimeInterval = 2.2) {
-        show(phase: .notice(message))
+    private func flash(_ phase: OverlayModel.Phase, seconds: TimeInterval) {
+        show(phase: phase)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self, self.model.phase == .notice(message) else { return }
-            self.hide()
+            if let self, self.model.phase == phase { self.hide() }
         }
     }
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 52),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 52),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -53,30 +54,20 @@ final class RecordingOverlay {
         panel.contentView = NSHostingView(rootView: OverlayView(model: model))
         return panel
     }
-
-    private func position() {
-        guard let panel, let screen = NSScreen.main else { return }
-        let frame = screen.visibleFrame
-        let size = panel.frame.size
-        panel.setFrameOrigin(NSPoint(
-            x: frame.midX - size.width / 2,
-            y: frame.minY + 28
-        ))
-    }
 }
 
 @MainActor
 final class OverlayModel: ObservableObject {
     enum Phase: Equatable {
-        case recording
-        case transcribing
-        /// Transient feedback ("Copied — grant Accessibility…", "Heard nothing").
-        case notice(String)
+        case recording, transcribing
+        case completed(String)
+        case notice(String, detail: String? = nil)
     }
 
     @Published var phase: Phase = .recording
     @Published var level: Float = 0
     @Published var isStreaming = false
+    @Published var detail: String?
 }
 
 struct OverlayView: View {
@@ -86,22 +77,22 @@ struct OverlayView: View {
         HStack(spacing: 10) {
             switch model.phase {
             case .recording:
-                Image(systemName: "mic.fill")
-                    .foregroundStyle(Color.bunuviAccent)
+                Image(systemName: "mic.fill").foregroundStyle(Color.bunuviAccent)
                 LevelBars(level: model.level)
-                Text(model.isStreaming ? "Streaming…" : "Listening…")
-                    .foregroundStyle(Color.bunuviText)
+                Text(model.isStreaming ? "Streaming…" : "Listening…").foregroundStyle(Color.bunuviText)
+                detailText(model.detail)
             case .transcribing:
-                ProgressView()
-                    .controlSize(.small)
-                Text("Transcribing…")
-                    .foregroundStyle(Color.bunuviText)
-            case .notice(let message):
-                Image(systemName: "info.circle")
-                    .foregroundStyle(Color.bunuviAccent)
-                Text(message)
-                    .foregroundStyle(Color.bunuviText)
-                    .lineLimit(2)
+                ProgressView().controlSize(.small)
+                Text("Transcribing…").foregroundStyle(Color.bunuviText)
+            case .completed(let summary):
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.bunuviAccent)
+                Text(summary).foregroundStyle(Color.bunuviText).lineLimit(1)
+            case .notice(let message, let detail):
+                Image(systemName: "info.circle").foregroundStyle(Color.bunuviAccent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(message).foregroundStyle(Color.bunuviText).lineLimit(2)
+                    detailText(detail)
+                }
             }
         }
         .font(.system(size: 13, weight: .medium))
@@ -111,26 +102,30 @@ struct OverlayView: View {
         .overlay(Capsule().strokeBorder(Color.bunuviBorder))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    @ViewBuilder
+    private func detailText(_ text: String?) -> some View {
+        if let text, !text.isEmpty {
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.bunuviSecondaryText)
+                .lineLimit(1)
+        }
+    }
 }
 
 private struct LevelBars: View {
     var level: Float
-    private let barCount = 5
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(0..<barCount, id: \.self) { index in
+            ForEach(0..<5, id: \.self) { index in
+                let falloff = 1 - abs(Double(index) - 2) / 3
                 Capsule()
                     .fill(Color.bunuviAccent)
-                    .frame(width: 3, height: barHeight(index))
+                    .frame(width: 3, height: 4 + CGFloat(Double(level) * falloff) * 14)
             }
         }
         .animation(.easeOut(duration: 0.1), value: level)
-    }
-
-    private func barHeight(_ index: Int) -> CGFloat {
-        let center = Double(barCount - 1) / 2
-        let falloff = 1 - abs(Double(index) - center) / (center + 1)
-        return 4 + CGFloat(Double(level) * falloff) * 14
     }
 }

@@ -3,23 +3,13 @@ import XCTest
 @testable import Bunuvi
 
 final class UltraTranscriberTests: XCTestCase {
-    func testSavedUltraSelectionIsDefault() throws {
-        let name = "UltraSettingsTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(defaults.engine, .parakeetUltra)
-        defaults.engine = .parakeetUltra
-        XCTAssertEqual(defaults.engine, .parakeetUltra)
-        XCTAssertTrue(makeTranscriber(for: defaults.engine) is UltraTranscriber)
-    }
-
     func testBatchCatalogIncludesCohereAndFlagsLegacyModels() {
         XCTAssertEqual(Engine.allCases, [.cohereTranscribe2, .cohereTranscribe2Nano, .parakeetUltra, .qwen])
-        XCTAssertEqual(Engine.bunuviAvailable, [.cohereTranscribe2Nano, .parakeetUltra])
         XCTAssertFalse(Engine.cohereTranscribe2.isLegacy)
         XCTAssertFalse(Engine.cohereTranscribe2Nano.isLegacy)
         XCTAssertTrue(Engine.parakeetUltra.isLegacy)
         XCTAssertTrue(Engine.qwen.isLegacy)
+        XCTAssertTrue(makeTranscriber(for: .parakeetUltra) is UltraTranscriber)
         XCTAssertTrue(makeTranscriber(for: .cohereTranscribe2) is CohereTranscriber)
         XCTAssertTrue(makeTranscriber(for: .cohereTranscribe2Nano) is CohereTranscriber)
     }

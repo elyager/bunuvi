@@ -2,26 +2,23 @@ import Foundation
 import NaturalLanguage
 
 package enum DetectedLanguage: String, Sendable, Equatable {
-    case english
-    case spanish
-    case mixed
-    case unknown
+    case english, spanish, mixed, unknown
 
     package var shortLabel: String {
         switch self {
-        case .english: return "EN"
-        case .spanish: return "ES"
-        case .mixed: return "ES/EN"
-        case .unknown: return "Auto"
+        case .english: "EN"
+        case .spanish: "ES"
+        case .mixed: "ES/EN"
+        case .unknown: "Auto"
         }
     }
 
     package var displayName: String {
         switch self {
-        case .english: return "English"
-        case .spanish: return "Spanish"
-        case .mixed: return "Mixed ES/EN"
-        case .unknown: return "Auto"
+        case .english: "English"
+        case .spanish: "Spanish"
+        case .mixed: "Mixed ES/EN"
+        case .unknown: "Auto"
         }
     }
 }
@@ -32,9 +29,7 @@ package struct TranscriptionOutcome: Sendable, Equatable {
     package let detectedLanguage: DetectedLanguage
 
     package init(text: String, engine: Engine, detectedLanguage: DetectedLanguage) {
-        self.text = text
-        self.engine = engine
-        self.detectedLanguage = detectedLanguage
+        self.text = text; self.engine = engine; self.detectedLanguage = detectedLanguage
     }
 }
 
@@ -47,80 +42,47 @@ package enum LanguageDetector {
         let recognizer = NLLanguageRecognizer()
         recognizer.languageConstraints = [.english, .spanish]
 
-        var englishSegments = 0
-        var spanishSegments = 0
-
-        for segment in segments(from: trimmed) {
+        func scores(_ string: String) -> (en: Double, es: Double) {
             recognizer.reset()
-            recognizer.processString(segment)
-            let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
-            let en = hypotheses[.english] ?? 0
-            let es = hypotheses[.spanish] ?? 0
-            if en >= 0.70 {
-                englishSegments += 1
-            } else if es >= 0.70 {
-                spanishSegments += 1
-            }
+            recognizer.processString(string)
+            let h = recognizer.languageHypotheses(withMaximum: 2)
+            return (h[.english] ?? 0, h[.spanish] ?? 0)
         }
 
-        if englishSegments > 0 && spanishSegments > 0 {
-            return .mixed
+        var hasEnglish = false, hasSpanish = false
+        for segment in segments(from: trimmed) {
+            let (en, es) = scores(segment)
+            if en >= 0.70 { hasEnglish = true } else if es >= 0.70 { hasSpanish = true }
+            if hasEnglish && hasSpanish { return .mixed }
         }
 
-        recognizer.reset()
-        recognizer.processString(trimmed)
-        let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
-        let en = hypotheses[.english] ?? 0
-        let es = hypotheses[.spanish] ?? 0
+        let (en, es) = scores(trimmed)
         let wordCount = trimmed.split(whereSeparator: \.isWhitespace).count
-
-        if wordCount >= 4 && en >= 0.25 && es >= 0.25 {
-            return .mixed
-        }
-        if es > en && es >= 0.50 {
-            return .spanish
-        }
-        if en >= 0.50 {
-            return .english
-        }
+        if wordCount >= 4 && en >= 0.25 && es >= 0.25 { return .mixed }
+        if es > en && es >= 0.50 { return .spanish }
+        if en >= 0.50 { return .english }
         return .unknown
     }
 
     private static func segments(from text: String) -> [String] {
-        let separators = CharacterSet(charactersIn: ".!?;:\n,")
-        let clauses = text
-            .components(separatedBy: separators)
+        let clauses = text.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n,"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        var result: [String] = []
-        for clause in clauses {
+        return clauses.flatMap { clause -> [String] in
             let words = clause.split(whereSeparator: \.isWhitespace).map(String.init)
             if words.count <= 7 {
-                if words.count >= 2 || clause.count >= 8 {
-                    result.append(clause)
-                }
-            } else {
-                var index = 0
-                while index < words.count {
-                    let end = min(index + 5, words.count)
-                    let chunk = words[index..<end]
-                    if chunk.count >= 2 {
-                        result.append(chunk.joined(separator: " "))
-                    }
-                    index += 5
-                }
+                return (words.count >= 2 || clause.count >= 8) ? [clause] : []
+            }
+            return stride(from: 0, to: words.count, by: 5).compactMap { start in
+                let chunk = words[start..<min(start + 5, words.count)]
+                return chunk.count >= 2 ? chunk.joined(separator: " ") : nil
             }
         }
-        return result
     }
 }
 
-/// Automatically routes batch dictation between Cohere 2.0 Nano (8-bit) and Parakeet Ultra.
-/// - Short & medium clips (< 45s): Cohere 2.0 Nano (fast, 0% ES WER, 4/5 tech terms, strong mixed ES/EN).
-/// - Long clips (>= 45s): Parakeet Ultra first (low memory, ~284 ms/60s for English);
-///   if Spanish or mixed ES/EN is detected (< 1 ms), escalates to Cohere 2.0 Nano.
-/// - Graceful fallback: if either model fails to load or transcribe, falls back to the other.
+/// Routes batch dictation between Cohere 2.0 Nano (< 45s or Spanish/mixed) and Parakeet Ultra (>= 45s English).
 package actor AutoTranscriber: Transcriber {
     package static let defaultLongClipThresholdSeconds = 45.0
 
@@ -145,47 +107,14 @@ package actor AutoTranscriber: Transcriber {
 
     package func prepare() async throws {
         if nanoReady && ultraReady { return }
-
-        let needNano = !nanoReady
-        let needUltra = !ultraReady
-        let nanoModel = nano
-        let ultraModel = ultra
-
-        async let nanoError: Error? = {
-            guard needNano else { return nil }
-            do {
-                try await nanoModel.prepare()
-                return nil
-            } catch {
-                return error
-            }
-        }()
-
-        async let ultraError: Error? = {
-            guard needUltra else { return nil }
-            do {
-                try await ultraModel.prepare()
-                return nil
-            } catch {
-                return error
-            }
-        }()
-
-        let (nErr, uErr) = await (nanoError, ultraError)
-        if needNano { nanoReady = (nErr == nil) }
-        if needUltra { ultraReady = (uErr == nil) }
-
-        if let nErr {
-            Log.asr.error("AutoTranscriber: Cohere 2.0 Nano unavailable: \(nErr.localizedDescription, privacy: .public)")
-        }
-        if let uErr {
-            Log.asr.error("AutoTranscriber: Parakeet Ultra unavailable: \(uErr.localizedDescription, privacy: .public)")
-        }
-
+        let needNano = !nanoReady, needUltra = !ultraReady
+        async let nErr = needNano ? tryPrepare(nano, name: "Cohere 2.0 Nano") : nil
+        async let uErr = needUltra ? tryPrepare(ultra, name: "Parakeet Ultra") : nil
+        let (nanoError, ultraError) = await (nErr, uErr)
+        if needNano { nanoReady = (nanoError == nil) }
+        if needUltra { ultraReady = (ultraError == nil) }
         if !nanoReady && !ultraReady {
-            if let nErr { throw nErr }
-            if let uErr { throw uErr }
-            throw TranscriberError.modelLoadFailed("No dictation model could be loaded.")
+            throw nanoError ?? ultraError ?? TranscriberError.modelLoadFailed("No dictation model could be loaded.")
         }
     }
 
@@ -202,72 +131,60 @@ package actor AutoTranscriber: Transcriber {
         guard !samples.isEmpty else {
             return TranscriptionOutcome(text: "", engine: nanoReady ? .cohereTranscribe2Nano : .parakeetUltra, detectedLanguage: .unknown)
         }
-        if !nanoReady && !ultraReady {
-            try await prepare()
-        }
+        if !nanoReady && !ultraReady { try await prepare() }
 
-        let durationSeconds = Double(samples.count) / sampleRate
-        if durationSeconds >= longClipThresholdSeconds {
-            return try await transcribeLongClip(samples)
-        } else {
-            return try await transcribeShortOrMediumClip(samples)
+        let isLong = Double(samples.count) / sampleRate >= longClipThresholdSeconds
+        return isLong ? try await transcribeLong(samples) : try await transcribeShort(samples)
+    }
+
+    private func transcribeShort(_ samples: [Float]) async throws -> TranscriptionOutcome {
+        guard nanoReady else { return try await run(ultra, engine: .parakeetUltra, samples: samples) }
+        do {
+            return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
+        } catch {
+            Log.asr.error("AutoTranscriber: Cohere Nano failed, falling back to Parakeet Ultra: \(error.localizedDescription, privacy: .public)")
+            guard ultraReady else { throw error }
+            return try await run(ultra, engine: .parakeetUltra, samples: samples)
         }
     }
 
-    private func transcribeShortOrMediumClip(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        if nanoReady {
-            do {
-                let text = try await nano.transcribe(samples, language: .auto)
-                let detected = LanguageDetector.detect(in: text)
-                return TranscriptionOutcome(text: text, engine: .cohereTranscribe2Nano, detectedLanguage: detected)
-            } catch {
-                Log.asr.error("AutoTranscriber: Cohere Nano failed, falling back to Parakeet Ultra: \(error.localizedDescription, privacy: .public)")
-                if ultraReady {
-                    let text = try await ultra.transcribe(samples, language: .auto)
-                    let detected = LanguageDetector.detect(in: text)
-                    return TranscriptionOutcome(text: text, engine: .parakeetUltra, detectedLanguage: detected)
-                }
-                throw error
+    private func transcribeLong(_ samples: [Float]) async throws -> TranscriptionOutcome {
+        guard ultraReady else { return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples) }
+        do {
+            let outcome = try await run(ultra, engine: .parakeetUltra, samples: samples)
+            guard (outcome.detectedLanguage == .spanish || outcome.detectedLanguage == .mixed), nanoReady else {
+                return outcome
             }
+            do {
+                let escalated = try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
+                if !escalated.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return TranscriptionOutcome(
+                        text: escalated.text,
+                        engine: .cohereTranscribe2Nano,
+                        detectedLanguage: escalated.detectedLanguage == .unknown ? outcome.detectedLanguage : escalated.detectedLanguage
+                    )
+                }
+            } catch {
+                Log.asr.error("AutoTranscriber: Cohere Nano escalation failed, keeping Parakeet Ultra transcript: \(error.localizedDescription, privacy: .public)")
+            }
+            return outcome
+        } catch {
+            Log.asr.error("AutoTranscriber: Parakeet Ultra failed on long clip, falling back to Cohere Nano: \(error.localizedDescription, privacy: .public)")
+            guard nanoReady else { throw error }
+            return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
         }
-        let text = try await ultra.transcribe(samples, language: .auto)
-        let detected = LanguageDetector.detect(in: text)
-        return TranscriptionOutcome(text: text, engine: .parakeetUltra, detectedLanguage: detected)
     }
 
-    private func transcribeLongClip(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        if ultraReady {
-            do {
-                let ultraText = try await ultra.transcribe(samples, language: .auto)
-                let detected = LanguageDetector.detect(in: ultraText)
-                if (detected == .spanish || detected == .mixed), nanoReady {
-                    do {
-                        let nanoText = try await nano.transcribe(samples, language: .auto)
-                        if !nanoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            let nanoDetected = LanguageDetector.detect(in: nanoText)
-                            return TranscriptionOutcome(
-                                text: nanoText,
-                                engine: .cohereTranscribe2Nano,
-                                detectedLanguage: nanoDetected == .unknown ? detected : nanoDetected
-                            )
-                        }
-                    } catch {
-                        Log.asr.error("AutoTranscriber: Cohere Nano escalation failed, keeping Parakeet Ultra transcript: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-                return TranscriptionOutcome(text: ultraText, engine: .parakeetUltra, detectedLanguage: detected)
-            } catch {
-                Log.asr.error("AutoTranscriber: Parakeet Ultra failed on long clip, falling back to Cohere Nano: \(error.localizedDescription, privacy: .public)")
-                if nanoReady {
-                    let text = try await nano.transcribe(samples, language: .auto)
-                    let detected = LanguageDetector.detect(in: text)
-                    return TranscriptionOutcome(text: text, engine: .cohereTranscribe2Nano, detectedLanguage: detected)
-                }
-                throw error
-            }
+    private func run(_ model: any Transcriber, engine: Engine, samples: [Float]) async throws -> TranscriptionOutcome {
+        let text = try await model.transcribe(samples, language: .auto)
+        return TranscriptionOutcome(text: text, engine: engine, detectedLanguage: LanguageDetector.detect(in: text))
+    }
+
+    private func tryPrepare(_ model: any Transcriber, name: String) async -> Error? {
+        do { try await model.prepare(); return nil }
+        catch {
+            Log.asr.error("AutoTranscriber: \(name, privacy: .public) unavailable: \(error.localizedDescription, privacy: .public)")
+            return error
         }
-        let text = try await nano.transcribe(samples, language: .auto)
-        let detected = LanguageDetector.detect(in: text)
-        return TranscriptionOutcome(text: text, engine: .cohereTranscribe2Nano, detectedLanguage: detected)
     }
 }

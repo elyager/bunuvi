@@ -50,7 +50,7 @@ final class CorrectionDictionaryTests: XCTestCase {
             XCTAssertEqual(dictionary.apply(to: "Ask don and Dawn."), "Ask Donna and Donna.")
             let restored = CorrectionDictionary(defaults: defaults)
             XCTAssertEqual(restored.rules, dictionary.rules)
-            restored.remove(try XCTUnwrap(restored.rules.first(where: { $0.original == "don" })))
+            restored.removeWord("Donna")
             XCTAssertEqual(restored.apply(to: "Ask don."), "Ask don.")
         }
     }

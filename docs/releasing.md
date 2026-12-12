@@ -1,57 +1,37 @@
-# Direct download & Sparkle beta releases
+# Direct download & Sparkle releases
 
-Bunuvi is distributed outside the Mac App Store as a Developer ID–signed,
-notarized DMG with automatic updates powered by **Sparkle 2** and GitHub
-Releases in `elyager/bunuvi`.
+Bunuvi ships outside the Mac App Store as a Developer ID–signed, notarized DMG with Sparkle 2 updates hosted on GitHub Releases (`elyager/bunuvi`).
 
 ## One-time setup
 
-1. **Make `elyager/bunuvi` public** on GitHub so Sparkle clients can fetch
-   `appcast.xml` and download DMG assets from GitHub Releases without
-   authentication.
-2. **Developer ID certificate**: ensure your `Developer ID Application`
-   certificate is installed in the login Keychain
-   (`security find-identity -v -p codesigning`).
-3. **Notarization credentials**: configure either:
-   - `asc` (App Store Connect CLI), or
-   - `xcrun notarytool store-credentials "bunuvi-notary" ...` and export
-     `NOTARYTOOL_PROFILE=bunuvi-notary`.
-4. **Sparkle EdDSA key**: already generated in your login Keychain with public
-   key embedded in `Resources/Info.plist` (`SUPublicEDKey`). Back up the
-   private key (`generate_keys -x sparkle_private.key`) in a password manager
-   if you plan to release from another Mac.
+1. Ensure `elyager/bunuvi` is public so Sparkle can fetch `appcast.xml` and DMG assets.
+2. Install your `Developer ID Application` certificate in the login Keychain (`security find-identity -v -p codesigning`).
+3. Configure notarization via `asc` (App Store Connect CLI) or `xcrun notarytool store-credentials "bunuvi-notary" ...` with `NOTARYTOOL_PROFILE=bunuvi-notary`.
+4. Back up the Sparkle EdDSA private key (`generate_keys -x sparkle_private.key`) if releasing from another Mac (public key is embedded in `Resources/Info.plist` as `SUPublicEDKey`).
 
-## Cutting a beta or stable release
+## Cutting a release
 
-1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in
-   `Resources/Info.plist`:
-   - Beta example: `0.1.2-beta.1` and build `3` (versions containing `-`
-     automatically enable "Include beta updates" by default).
-   - Stable example: `0.1.2` and build `4`.
-2. Commit the version bump.
-3. Build, sign, notarize, update `appcast.xml`, and publish the GitHub Release:
+1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in `Resources/Info.plist` (versions containing `-`, e.g. `0.1.2-beta.1`, enable beta updates by default) and commit.
+2. Build, sign, notarize, update `appcast.xml`, and publish:
 
 ```sh
-# Beta prerelease (adds <sparkle:channel>beta</sparkle:channel> and --prerelease)
+# Beta prerelease
 make release-beta RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 
-# Stable release (delivered to all users)
+# Stable release
 make release RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 ```
 
-4. Commit and push the updated `appcast.xml` to `main` so Sparkle clients
-   immediately see the new build:
+3. Commit and push `appcast.xml` to `main`:
 
 ```sh
 git add appcast.xml && git commit -m "Update appcast for $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)" && git push
 ```
 
-## Building a signed DMG locally (without publishing)
+## Local signed DMG (without publishing)
 
 ```sh
 make dmg RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 ```
 
-This creates `output/dmg/Bunuvi-<version>-arm64.dmg` with `Sparkle.framework`
-and all nested XPC services signed inside-out with hardened runtime and a
-secure timestamp.
+Outputs `output/dmg/Bunuvi-<version>-arm64.dmg` with `Sparkle.framework` and nested XPC services signed inside-out with hardened runtime and timestamp.
