@@ -31,15 +31,18 @@ package enum StreamingAudio {
 
 package actor NemotronStreamingTranscriber: StreamingTranscriber {
     package static let modelID = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
+    private let language: DictationLanguage
     private var model: NemotronASRModel?
     private var session: NemotronASRStreamSession?
     private var partial: (@Sendable (String) -> Void)?
-    package init() {}
+    package init(language: DictationLanguage = .auto) {
+        self.language = language
+    }
 
     package func prepare(partial: @escaping @Sendable (String) -> Void,
                          utterance: @escaping @Sendable (String) -> Void) async throws {
         if model == nil { model = try await NemotronASRModel.fromPretrained(Self.modelID) }
-        session = model?.makeStreamSession(language: "auto")
+        session = model?.makeStreamSession(language: language.nemotronPromptCode)
         self.partial = partial
     }
 

@@ -356,8 +356,8 @@ final class DictationControllerTests: XCTestCase {
         let primaryEngine = FakeStreamingEngine(shouldFailPrepare: true)
         let fallbackEngine = FakeStreamingEngine(finishOutput: "Hello live world, this is a streaming test.")
         var bridge = harness.bridge
-        bridge.makePrimaryLiveEngine = { _ in primaryEngine }
-        bridge.makeFallbackLiveEngine = { fallbackEngine }
+        bridge.makePrimaryLiveEngine = { _, _ in primaryEngine }
+        bridge.makeFallbackLiveEngine = { _ in fallbackEngine }
 
         let recorder = FakeRecorder()
         recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
@@ -402,7 +402,7 @@ final class DictationControllerTests: XCTestCase {
         let harness = TestHarness()
         let failingStream = FakeStreamingEngine(appendError: TranscriberError.inferenceFailed("stream dropped"))
         var bridge = harness.bridge
-        bridge.makePrimaryLiveEngine = { _ in failingStream }
+        bridge.makePrimaryLiveEngine = { _, _ in failingStream }
 
         let recorder = FakeRecorder()
         let controller = DictationController(
@@ -558,8 +558,8 @@ final class DictationControllerTests: XCTestCase {
         let stub = StubTranscriber(output: "standard ok")
         let router = AutoTranscriber(nano: stub, ultra: stub)
         var bridge = harness.bridge
-        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(shouldFailPrepare: true) }
-        bridge.makeFallbackLiveEngine = { FakeStreamingEngine(shouldFailPrepare: true) }
+        bridge.makePrimaryLiveEngine = { _, _ in FakeStreamingEngine(shouldFailPrepare: true) }
+        bridge.makeFallbackLiveEngine = { _ in FakeStreamingEngine(shouldFailPrepare: true) }
 
         let controller = DictationController(
             defaults: defaults,
@@ -588,7 +588,7 @@ final class DictationControllerTests: XCTestCase {
         defaults.dictationMode = .live
         let harness = TestHarness()
         var bridge = harness.bridge
-        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(finishOutput: "Hello world. Second part.") }
+        bridge.makePrimaryLiveEngine = { _, _ in FakeStreamingEngine(finishOutput: "Hello world. Second part.") }
 
         let recorder = FakeRecorder()
         recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
@@ -659,7 +659,7 @@ final class DictationControllerTests: XCTestCase {
         defaults.dictationMode = .live
         let harness = TestHarness()
         var bridge = harness.bridge
-        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(finishOutput: "live speech") }
+        bridge.makePrimaryLiveEngine = { _, _ in FakeStreamingEngine(finishOutput: "live speech") }
 
         let recorder = FakeRecorder()
         recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
@@ -716,5 +716,52 @@ final class DictationControllerTests: XCTestCase {
         controller.holdShortcutPressed()
         XCTAssertEqual(recorder.lastStartOptions?.voiceIsolation, true)
         controller.holdShortcutReleased()
+    }
+
+    func testLanguageSettingPersistsAndForwardsToBatchAndLiveEngines() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "Merci beaucoup.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        var capturedLiveLanguages: [DictationLanguage] = []
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _, lang in
+            capturedLiveLanguages.append(lang)
+            return FakeStreamingEngine(finishOutput: "Bonjour")
+        }
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: bridge,
+            captureLiveInsertion: { nil }
+        )
+        XCTAssertEqual(controller.language, .auto)
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+        XCTAssertFalse(controller.usingEuropeanOnlyFallback)
+
+        controller.language = .fr
+        XCTAssertEqual(defaults.dictationLanguage, .fr)
+
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && controller.lastTranscription == "Merci beaucoup." }
+        XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .single(.fr))
+        XCTAssertEqual(controller.lastTranscriptionMeta?.displaySummary, "FR")
+
+        // Switching to live mode and changing language re-prepares live engine with the new language.
+        controller.mode = .live
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+        XCTAssertEqual(capturedLiveLanguages, [.fr])
+
+        controller.language = .ja
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+        XCTAssertEqual(capturedLiveLanguages, [.fr, .ja])
     }
 }

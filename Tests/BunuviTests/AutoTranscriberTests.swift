@@ -42,9 +42,37 @@ final class AutoTranscriberTests: XCTestCase {
         )
         XCTAssertEqual(
             LanguageDetector.detect(in: "Necesito revisar el pull request. Please check the build status on GitHub."),
-            .mixed
+            .mixed(.es, .en)
+        )
+        XCTAssertEqual(
+            LanguageDetector.detect(in: "Merci de partager le compte rendu de la réunion avec toute l'équipe."),
+            .single(.fr)
+        )
+        XCTAssertEqual(
+            LanguageDetector.detect(in: "明日の会議の前に最新の資料をチーム全員に共有してください。"),
+            .single(.ja)
+        )
+        XCTAssertEqual(
+            LanguageDetector.detect(in: "请在星期五下午之前把季度报告发送给工程团队。"),
+            .single(.zh)
         )
         XCTAssertEqual(LanguageDetector.detect(in: "   "), .unknown)
+    }
+
+    func testExplicitLanguageHintForwardsToEngineAndFallsBackForShortBadge() async throws {
+        let nano = StubTranscriber(output: "はい")
+        let ultra = StubTranscriber(output: "Should not be called")
+        let router = AutoTranscriber(nano: nano, ultra: ultra)
+
+        try await router.prepare()
+        let activeEngine = await router.activeEngine
+        XCTAssertEqual(activeEngine, .cohereTranscribe2Nano)
+
+        let outcome = try await router.transcribeAuto(Array(repeating: Float(0.1), count: 16_000), language: .ja)
+        let nanoCalls = await nano.transcribeCalls
+        XCTAssertEqual(nanoCalls.first?.language, .ja)
+        XCTAssertEqual(outcome.detectedLanguage, .single(.ja))
+        XCTAssertEqual(outcome.detectedLanguage.shortLabel, "JA")
     }
 
     func testPrepareLoadsOnlyCohereNanoWhenAvailable() async throws {

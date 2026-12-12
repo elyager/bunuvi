@@ -17,7 +17,7 @@ package actor QwenTranscriber: Transcriber {
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         guard let model else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         guard !samples.isEmpty else { return "" }
-        let hint: String? = switch language { case .auto: nil; case .en: "English"; case .es: "Spanish" }
+        let hint: String? = language == .auto ? nil : language.englishName
         let tokenLimit = 8192
         let output = model.generate(audio: MLXArray(samples), maxTokens: tokenLimit, language: hint, chunkDuration: 30)
         guard output.generationTokens < tokenLimit else {

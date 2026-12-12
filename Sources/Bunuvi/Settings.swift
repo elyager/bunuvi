@@ -1,4 +1,5 @@
 import Foundation
+import SpeechCore
 
 enum DictationMode: String, CaseIterable, Identifiable {
     case standard, live
@@ -35,6 +36,11 @@ extension UserDefaults {
     var dictationMode: DictationMode {
         get { DictationMode(rawValue: string(forKey: "dictationMode") ?? "") ?? .standard }
         set { set(newValue.rawValue, forKey: "dictationMode") }
+    }
+
+    var dictationLanguage: DictationLanguage {
+        get { DictationLanguage(rawValue: string(forKey: "dictationLanguage") ?? "") ?? .auto }
+        set { set(newValue.rawValue, forKey: "dictationLanguage") }
     }
 
     var silenceTimeout: SilenceTimeoutOption {

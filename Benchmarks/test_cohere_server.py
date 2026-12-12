@@ -252,6 +252,10 @@ class TranscribeWithBiasTests(unittest.TestCase):
         self.assertEqual(text, 'Bunuvi')
         self.assertEqual(decode_calls['i'], 3)
 
+    def test_supported_languages_include_all_14_cohere_languages_and_auto(self):
+        expected = {'auto', 'ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh'}
+        self.assertEqual(cohere_server.SUPPORTED_LANGUAGES, expected)
+
 
 if __name__ == '__main__':
     unittest.main()

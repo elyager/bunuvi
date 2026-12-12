@@ -35,11 +35,11 @@ final class DictationController: ObservableObject {
         }
         var readSelectedText: @MainActor () async -> String? = { await TextInserter.readSelectedText() }
         var captureCorrectionDestination: () -> CorrectionMonitor.Destination? = { CorrectionMonitor.Destination.capture() }
-        var makePrimaryLiveEngine: (any Transcriber) -> any StreamingTranscriber = {
-            CohereStreamingTranscriber(language: .auto, transcriber: $0, vad: SileroVoiceActivityDetector())
+        var makePrimaryLiveEngine: (any Transcriber, DictationLanguage) -> any StreamingTranscriber = {
+            CohereStreamingTranscriber(language: $1, transcriber: $0, vad: SileroVoiceActivityDetector())
         }
-        var makeFallbackLiveEngine: () -> any StreamingTranscriber = {
-            NemotronStreamingTranscriber()
+        var makeFallbackLiveEngine: (DictationLanguage) -> any StreamingTranscriber = {
+            NemotronStreamingTranscriber(language: $0)
         }
         var liveRebindDelay: Duration = .milliseconds(150)
     }
@@ -51,8 +51,10 @@ final class DictationController: ObservableObject {
     @Published var lastTranscriptionMeta: TranscriptionMetadata?
     @Published var lastError: String?
     @Published private(set) var modelReady = false
+    @Published private(set) var usingEuropeanOnlyFallback = false
     @Published private(set) var liveTranscription = ""
     @Published private var storedMode: DictationMode
+    @Published private var storedLanguage: DictationLanguage
     @Published private var storedSilenceTimeout: SilenceTimeoutOption
     @Published private var storedVoiceIsolation: Bool
     @Published var holdShortcut: KeyboardShortcut {
@@ -77,6 +79,17 @@ final class DictationController: ObservableObject {
             defaults.dictationMode = newValue
             if newValue == .live { BunuviTips.recordLiveModeUsed() }
             prepareCurrentEngine()
+        }
+    }
+    var language: DictationLanguage {
+        get { storedLanguage }
+        set {
+            guard canEditSettings, storedLanguage != newValue else { return }
+            storedLanguage = newValue
+            defaults.dictationLanguage = newValue
+            if storedMode == .live {
+                prepareCurrentEngine()
+            }
         }
     }
     var silenceTimeoutOption: SilenceTimeoutOption {
@@ -162,6 +175,7 @@ final class DictationController: ObservableObject {
         self.dictionary = dictionary
         self.correctionMonitor = CorrectionMonitor(dictionary: dictionary)
         storedMode = defaults.dictationMode
+        storedLanguage = defaults.dictationLanguage
         storedSilenceTimeout = defaults.silenceTimeout
         storedVoiceIsolation = defaults.voiceIsolationEnabled
         holdShortcut = defaults.holdShortcut
@@ -200,7 +214,7 @@ final class DictationController: ObservableObject {
                 self?.refreshPermissions()
             }
         }
-        Log.app.info("launch: mic=\(self.microphoneGranted, privacy: .public) accessibility=\(self.accessibilityGranted, privacy: .public) mode=\(self.mode.rawValue, privacy: .public) routing=auto")
+        Log.app.info("launch: mic=\(self.microphoneGranted, privacy: .public) accessibility=\(self.accessibilityGranted, privacy: .public) mode=\(self.mode.rawValue, privacy: .public) lang=\(self.language.rawValue, privacy: .public) routing=auto")
         prepareCurrentEngine()
     }
 
@@ -317,6 +331,7 @@ final class DictationController: ObservableObject {
     func prepareCurrentEngine() {
         guard modelPreparationTask == nil, phase == .idle || phase == .loadingModel else { return }
         let selectedMode = mode
+        let selectedLanguage = language
         let previousLive = liveTranscriber
         liveTranscriber = nil; modelReady = false; lastError = nil; phase = .loadingModel
         let sharedNano = sharedCohereNano, router = autoTranscriber
@@ -326,30 +341,33 @@ final class DictationController: ObservableObject {
             await previousLive?.cleanup()
             guard let self else { return }
             let failure: String?
+            var europeanOnlyFallback = false
             do {
                 if selectedMode == .live {
-                    let cohere = LiveStreamingTranscriber(engine: makePrimary(sharedNano))
+                    let cohere = LiveStreamingTranscriber(engine: makePrimary(sharedNano, selectedLanguage))
                     do {
                         try await cohere.prepare()
                         self.liveTranscriber = cohere
                         self.activeLiveModelName = Engine.cohereTranscribe2Nano.shortDisplayName
                     } catch {
                         Log.asr.error("Cohere Nano live streaming unavailable, falling back to Nemotron: \(error.localizedDescription, privacy: .public)")
-                        let fallback = LiveStreamingTranscriber(engine: makeFallback())
+                        let fallback = LiveStreamingTranscriber(engine: makeFallback(selectedLanguage))
                         try await fallback.prepare()
                         self.liveTranscriber = fallback
                         self.activeLiveModelName = "Nemotron 3.5"
                     }
                 } else {
                     try await router.prepare()
+                    europeanOnlyFallback = await router.activeEngine == .parakeetUltra
                 }
                 failure = nil
             } catch {
                 failure = error.localizedDescription
             }
-            guard self.mode == selectedMode else { return }
+            guard self.mode == selectedMode, self.language == selectedLanguage else { return }
             self.modelPreparationTask = nil
             self.modelReady = failure == nil
+            self.usingEuropeanOnlyFallback = failure == nil && europeanOnlyFallback
             self.lastError = failure
             self.phase = .idle
             if failure == nil { self.syncVocabularyToEngines() }
@@ -562,6 +580,7 @@ final class DictationController: ObservableObject {
         liveInput?.finish(); liveInput = nil
         let streamingTask = liveTask; liveTask = nil
         let router = autoTranscriber, liveModelName = activeLiveModelName
+        let selectedLanguage = language
 
         Task {
             do {
@@ -570,12 +589,16 @@ final class DictationController: ObservableObject {
                 if let streamingTask {
                     rawText = try await streamingTask.value
                     usedModelName = liveModelName
-                    detectedLanguage = LanguageDetector.detect(in: rawText)
+                    let detected = LanguageDetector.detect(in: rawText)
+                    detectedLanguage = (detected == .unknown && selectedLanguage != .auto && !rawText.isEmpty)
+                        ? .single(selectedLanguage)
+                        : detected
                 } else {
-                    let outcome = try await router.transcribeAuto(recording)
+                    let outcome = try await router.transcribeAuto(recording, language: selectedLanguage)
                     rawText = outcome.text
                     usedModelName = outcome.engine.shortDisplayName
                     detectedLanguage = outcome.detectedLanguage
+                    usingEuropeanOnlyFallback = outcome.engine == .parakeetUltra
                 }
                 liveSessionID = nil
                 let text = dictionary.apply(to: rawText)

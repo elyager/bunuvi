@@ -57,7 +57,18 @@ package final class ParakeetTranscriber: Transcriber {
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         guard let manager else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         var decoderState = try TdtDecoderState()
-        let hint: Language? = switch language { case .auto: nil; case .en: .english; case .es: .spanish }
+        let hint: Language? = switch language {
+        case .en: .english
+        case .es: .spanish
+        case .fr: .french
+        case .de: .german
+        case .it: .italian
+        case .pt: .portuguese
+        case .nl: .dutch
+        case .pl: .polish
+        case .el: .greek
+        case .auto, .ar, .ja, .ko, .vi, .zh: nil
+        }
         let result = try await manager.transcribe(samples, decoderState: &decoderState, language: hint)
         let rawText = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeRescorer = rescorerLock.withLock { rescorer }

@@ -32,9 +32,9 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .phonon25: return "Legacy · automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
-        case .cohereTranscribe2: return "2B multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
-        case .cohereTranscribe2Nano: return "450M multilingual MLX model · supports auto/en/es hints · run make setup-mlx-audio once."
-        case .streamCohereNano: return "Rolling-prefix live streaming · supports auto/en/es hints · run make setup-mlx-audio once."
+        case .cohereTranscribe2: return "2B multilingual MLX model · supports auto + 14 language hints · run make setup-mlx-audio once."
+        case .cohereTranscribe2Nano: return "450M multilingual MLX model · supports auto + 14 language hints · run make setup-mlx-audio once."
+        case .streamCohereNano: return "Rolling-prefix live streaming · supports auto + 14 language hints · run make setup-mlx-audio once."
         case .streamAppleEnglish: return "Fixed English locale · macOS 26+ · Apple-managed speech assets."
         case .streamAppleSpanish: return "Fixed Mexican Spanish locale · macOS 26+ · Apple-managed speech assets."
         case .streamNemotron: return "Automatic / mixed language · same adapter as Bunuvi’s mixed-language live dictation."
@@ -52,7 +52,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
     func makeStreamingEngine(language: DictationLanguage = .auto) throws -> any StreamingTranscriber {
         switch self {
         case .streamCohereNano: return CohereStreamingTranscriber(language: language)
-        case .streamNemotron: return NemotronStreamingTranscriber()
+        case .streamNemotron: return NemotronStreamingTranscriber(language: language)
         case .streamAppleEnglish, .streamAppleSpanish:
             guard #available(macOS 26, *) else {
                 throw TranscriberError.modelLoadFailed("Apple live speech requires macOS 26 or newer")

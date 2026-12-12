@@ -1,4 +1,5 @@
 import AppKit
+import SpeechCore
 import SwiftUI
 
 /// Centered, non-transient Welcome Window for interactive first-launch onboarding.
@@ -14,7 +15,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         self.onFinish = onFinish
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 610),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -39,7 +40,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         )
         let host = NSHostingController(rootView: rootView)
         window.contentViewController = host
-        window.setContentSize(NSSize(width: 520, height: 560))
+        window.setContentSize(NSSize(width: 520, height: 610))
         window.center()
     }
 
@@ -114,7 +115,7 @@ private struct OnboardingView: View {
                 onNext: goNext
             )
         }
-        .frame(width: 520, height: 560)
+        .frame(width: 520, height: 610)
         .foregroundStyle(Color.bunuviText)
         .background(Color.bunuviSurface)
         .tint(.bunuviAccent)
@@ -365,7 +366,11 @@ private struct ModelStatusCard: View {
 
     private var subtitle: String {
         if let error = controller.lastError { return error }
-        if controller.modelReady { return "Downloaded and ready for English & Spanish." }
+        if controller.modelReady {
+            return controller.usingEuropeanOnlyFallback
+                ? "Downloaded and ready for European languages."
+                : "Downloaded and ready for 14 languages with auto-detect."
+        }
         return "Preparing on-device speech recognition (downloads once)…"
     }
 }
@@ -430,7 +435,7 @@ private struct SandboxStepView: View {
                         .scrollContentBackground(.hidden)
                         .focused($isEditorFocused)
                         .padding(10)
-                        .frame(height: 112)
+                        .frame(height: 92)
                         .background(Color.bunuviSurface, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10)
@@ -473,6 +478,30 @@ private struct SandboxStepView: View {
                      : "After recording transcribes when you stop and pastes cleanly at your cursor.")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.bunuviSecondaryText)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Language")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Picker("Language", selection: $controller.language) {
+                        Text("Auto-detect (14 languages)").tag(DictationLanguage.auto)
+                        Divider()
+                        ForEach(DictationLanguage.supportedLanguages) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 240)
+                    .disabled(!controller.canEditSettings)
+                }
+                Text(controller.language == .auto
+                     ? "Auto-detects 14 languages as you speak. Lock a single language here or in Settings to improve short-phrase accuracy and avoid accidental script switching."
+                     : "Locked to \(controller.language.englishName) for better short-phrase accuracy and consistent script. Switch back to Auto-detect anytime to mix languages.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .onAppear {

@@ -12,6 +12,10 @@ import time
 
 RUNTIME_VERSION = '0.6.10'
 
+SUPPORTED_LANGUAGES = frozenset({
+    'auto', 'ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh',
+})
+
 ENGINES = {
     'cohereTranscribe2': {
         'model_id': 'mlx-community/cohere-transcribe-2.0-8bit',
@@ -93,7 +97,7 @@ def run(job, output, model, np, mx, prepare_seconds, runtime):
         try:
             if 'error' in case:
                 raise ValueError(case['error'])
-            if case['language'] not in ('auto', 'en', 'es'):
+            if case['language'] not in SUPPORTED_LANGUAGES:
                 raise ValueError('Invalid language')
             samples = np.fromfile(case['samples'], dtype='<f4')
             if not len(samples):

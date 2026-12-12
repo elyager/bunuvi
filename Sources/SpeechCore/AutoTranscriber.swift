@@ -1,23 +1,26 @@
 import Foundation
 import NaturalLanguage
 
-package enum DetectedLanguage: String, Sendable, Equatable {
-    case english, spanish, mixed, unknown
+package enum DetectedLanguage: Sendable, Equatable {
+    case single(DictationLanguage)
+    case mixed(DictationLanguage, DictationLanguage)
+    case unknown
+
+    package static let english: Self = .single(.en)
+    package static let spanish: Self = .single(.es)
 
     package var shortLabel: String {
         switch self {
-        case .english: "EN"
-        case .spanish: "ES"
-        case .mixed: "ES/EN"
+        case .single(let lang): lang.shortCode
+        case .mixed(let first, let second): "\(first.shortCode)/\(second.shortCode)"
         case .unknown: "Auto"
         }
     }
 
     package var displayName: String {
         switch self {
-        case .english: "English"
-        case .spanish: "Spanish"
-        case .mixed: "Mixed ES/EN"
+        case .single(let lang): lang.englishName
+        case .mixed(let first, let second): "Mixed \(first.shortCode)/\(second.shortCode)"
         case .unknown: "Auto"
         }
     }
@@ -33,39 +36,82 @@ package struct TranscriptionOutcome: Sendable, Equatable {
     }
 }
 
-/// Fast (< 1 ms) on-device English / Spanish / Mixed ES-EN detector using NaturalLanguage.
+/// Fast (< 1 ms) on-device language detector across all 14 supported languages using NaturalLanguage.
 package enum LanguageDetector {
+    private static let supportedNLLanguages: [NLLanguage] = [
+        .english, .spanish, .french, .german, .italian, .portuguese,
+        .dutch, .polish, .greek, .arabic, .japanese, .korean,
+        .vietnamese, .simplifiedChinese, .traditionalChinese,
+    ]
+
+    private static func dictationLanguage(for nlLanguage: NLLanguage) -> DictationLanguage? {
+        switch nlLanguage {
+        case .english: .en
+        case .spanish: .es
+        case .french: .fr
+        case .german: .de
+        case .italian: .it
+        case .portuguese: .pt
+        case .dutch: .nl
+        case .polish: .pl
+        case .greek: .el
+        case .arabic: .ar
+        case .japanese: .ja
+        case .korean: .ko
+        case .vietnamese: .vi
+        case .simplifiedChinese, .traditionalChinese: .zh
+        default: nil
+        }
+    }
+
     package static func detect(in text: String) -> DetectedLanguage {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unknown }
 
         let recognizer = NLLanguageRecognizer()
-        recognizer.languageConstraints = [.english, .spanish]
+        recognizer.languageConstraints = supportedNLLanguages
 
-        func scores(_ string: String) -> (en: Double, es: Double) {
+        func rankedScores(_ string: String) -> [(language: DictationLanguage, score: Double)] {
             recognizer.reset()
             recognizer.processString(string)
-            let h = recognizer.languageHypotheses(withMaximum: 2)
-            return (h[.english] ?? 0, h[.spanish] ?? 0)
+            var totals: [DictationLanguage: Double] = [:]
+            for (nlLang, score) in recognizer.languageHypotheses(withMaximum: 4) {
+                if let mapped = dictationLanguage(for: nlLang) {
+                    totals[mapped, default: 0] += score
+                }
+            }
+            return totals
+                .map { (language: $0.key, score: $0.value) }
+                .sorted { lhs, rhs in
+                    lhs.score != rhs.score ? lhs.score > rhs.score : lhs.language.rawValue < rhs.language.rawValue
+                }
         }
 
-        var hasEnglish = false, hasSpanish = false
+        var detectedOrder: [DictationLanguage] = []
         for segment in segments(from: trimmed) {
-            let (en, es) = scores(segment)
-            if en >= 0.70 { hasEnglish = true } else if es >= 0.70 { hasSpanish = true }
-            if hasEnglish && hasSpanish { return .mixed }
+            if let top = rankedScores(segment).first, top.score >= 0.70 {
+                if !detectedOrder.contains(top.language) {
+                    detectedOrder.append(top.language)
+                    if detectedOrder.count == 2 {
+                        return .mixed(detectedOrder[0], detectedOrder[1])
+                    }
+                }
+            }
         }
 
-        let (en, es) = scores(trimmed)
+        let overall = rankedScores(trimmed)
         let wordCount = trimmed.split(whereSeparator: \.isWhitespace).count
-        if wordCount >= 4 && en >= 0.25 && es >= 0.25 { return .mixed }
-        if es > en && es >= 0.50 { return .spanish }
-        if en >= 0.50 { return .english }
+        if wordCount >= 4, overall.count >= 2, overall[0].score >= 0.25, overall[1].score >= 0.25 {
+            return .mixed(overall[0].language, overall[1].language)
+        }
+        if let top = overall.first, top.score >= 0.50 {
+            return .single(top.language)
+        }
         return .unknown
     }
 
     private static func segments(from text: String) -> [String] {
-        let clauses = text.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n,"))
+        let clauses = text.components(separatedBy: CharacterSet(charactersIn: ".!?;:\n,。！？；："))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
@@ -89,6 +135,12 @@ package actor AutoTranscriber: Transcriber {
     private var nanoReady = false
     private var ultraReady = false
 
+    package var activeEngine: Engine? {
+        if nanoReady { return .cohereTranscribe2Nano }
+        if ultraReady { return .parakeetUltra }
+        return nil
+    }
+
     package init(
         nano: (any Transcriber)? = nil,
         ultra: (any Transcriber)? = nil
@@ -111,11 +163,11 @@ package actor AutoTranscriber: Transcriber {
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-        try await transcribeAuto(samples).text
+        try await transcribeAuto(samples, language: language).text
     }
 
     package func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
-        try await transcribeAuto(audio).text
+        try await transcribeAuto(audio, language: language).text
     }
 
     package func updateVocabulary(_ terms: [String]) async {
@@ -123,11 +175,11 @@ package actor AutoTranscriber: Transcriber {
         await ultra.updateVocabulary(terms)
     }
 
-    package func transcribeAuto(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        try await transcribeAuto(RecordedAudio(samples: samples))
+    package func transcribeAuto(_ samples: [Float], language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
+        try await transcribeAuto(RecordedAudio(samples: samples), language: language)
     }
 
-    package func transcribeAuto(_ audio: RecordedAudio) async throws -> TranscriptionOutcome {
+    package func transcribeAuto(_ audio: RecordedAudio, language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
         guard !audio.isEmpty else {
             return TranscriptionOutcome(text: "", engine: nanoReady ? .cohereTranscribe2Nano : .parakeetUltra, detectedLanguage: .unknown)
         }
@@ -135,22 +187,26 @@ package actor AutoTranscriber: Transcriber {
 
         if nanoReady {
             do {
-                return try await run(nano, engine: .cohereTranscribe2Nano, audio: audio)
+                return try await run(nano, engine: .cohereTranscribe2Nano, audio: audio, language: language)
             } catch {
                 Log.asr.error("AutoTranscriber: Cohere Nano failed, falling back to Parakeet Ultra: \(error.localizedDescription, privacy: .public)")
                 if !ultraReady {
                     ultraReady = (await tryPrepare(ultra, name: "Parakeet Ultra") == nil)
                 }
                 guard ultraReady else { throw error }
-                return try await run(ultra, engine: .parakeetUltra, audio: audio)
+                return try await run(ultra, engine: .parakeetUltra, audio: audio, language: language)
             }
         }
-        return try await run(ultra, engine: .parakeetUltra, audio: audio)
+        return try await run(ultra, engine: .parakeetUltra, audio: audio, language: language)
     }
 
-    private func run(_ model: any Transcriber, engine: Engine, audio: RecordedAudio) async throws -> TranscriptionOutcome {
-        let text = try await model.transcribe(audio, language: .auto)
-        return TranscriptionOutcome(text: text, engine: engine, detectedLanguage: LanguageDetector.detect(in: text))
+    private func run(_ model: any Transcriber, engine: Engine, audio: RecordedAudio, language: DictationLanguage) async throws -> TranscriptionOutcome {
+        let text = try await model.transcribe(audio, language: language)
+        let detected = LanguageDetector.detect(in: text)
+        let resolved: DetectedLanguage = (detected == .unknown && language != .auto && !text.isEmpty)
+            ? .single(language)
+            : detected
+        return TranscriptionOutcome(text: text, engine: engine, detectedLanguage: resolved)
     }
 
     private func tryPrepare(_ model: any Transcriber, name: String) async -> Error? {

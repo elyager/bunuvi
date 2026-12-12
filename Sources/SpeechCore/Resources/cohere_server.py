@@ -10,6 +10,10 @@ MODELS = {
     'cohereTranscribe2Nano': 'mlx-community/cohere-transcribe-2.0-nano-8bit',
 }
 
+SUPPORTED_LANGUAGES = frozenset({
+    'auto', 'ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh',
+})
+
 
 def _encode_tokens(tokenizer, text):
     enc = tokenizer.encode(text, add_special_tokens=False)
@@ -162,7 +166,8 @@ def transcribe_with_bias(model, samples, language, biaser, mx, np, max_tokens=10
             texts.append(text)
         position = end
 
-    return ' '.join(texts).strip()
+    separator = '' if language in ('ja', 'zh') else ' '
+    return separator.join(texts).strip()
 
 
 def emit(payload):
@@ -199,7 +204,7 @@ def main():
             if 'vocabulary' in req:
                 biaser.set_vocabulary(req.get('vocabulary') or [])
             language = req.get('language', 'auto')
-            if language not in ('auto', 'en', 'es'):
+            if language not in SUPPORTED_LANGUAGES:
                 language = 'auto'
             samples = np.fromfile(Path(req['samples']), dtype='<f4')
             if not len(samples):

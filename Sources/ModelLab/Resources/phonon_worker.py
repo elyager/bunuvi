@@ -12,6 +12,10 @@ import time
 RUNTIME_VERSION = '0.2.13'
 MODEL_ID = 'FermionResearch/Phonon-2.5'
 
+SUPPORTED_LANGUAGES = frozenset({
+    'auto', 'ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh',
+})
+
 
 def file_sha256(path):
     digest = hashlib.sha256()
@@ -46,7 +50,7 @@ def run(job, output, speech, np, prepare_seconds, runtime):
         try:
             if 'error' in case:
                 raise ValueError(case['error'])
-            if case['language'] not in ('auto', 'en', 'es'):
+            if case['language'] not in SUPPORTED_LANGUAGES:
                 raise ValueError('Invalid language')
             samples = np.fromfile(case['samples'], dtype='<f4')
             if not len(samples):

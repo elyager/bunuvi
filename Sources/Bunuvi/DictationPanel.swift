@@ -282,6 +282,8 @@ private struct DictationSettings: View {
     let showOnboarding: () -> Void
     let checkForUpdates: () -> Void
 
+    @State private var showSupportedLanguages = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Settings").font(.headline)
@@ -290,8 +292,8 @@ private struct DictationSettings: View {
                     ForEach(DictationMode.allCases) { Text($0.displayName).tag($0) }
                 }
                 Text(controller.mode == .live
-                     ? "Types words as you speak with automatic language detection."
-                     : "Transcribes when you stop with automatic language detection.")
+                     ? "Types words as you speak."
+                     : "Transcribes when you stop and pastes at your cursor.")
                     .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if controller.mode == .live {
@@ -299,6 +301,29 @@ private struct DictationSettings: View {
                         .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Picker("Language", selection: $controller.language) {
+                    Text("Auto-detect (14 languages)").tag(DictationLanguage.auto)
+                    Divider()
+                    ForEach(DictationLanguage.supportedLanguages) {
+                        Text($0.displayName).tag($0)
+                    }
+                }
+                Text(languageGuidance)
+                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if controller.usingEuropeanOnlyFallback {
+                    Text("Fallback engine active: supports European languages only (not Arabic, Chinese, Japanese, Korean, or Vietnamese).")
+                        .font(.caption).foregroundStyle(Color.bunuviWarning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DisclosureGroup("Supported languages (14)", isExpanded: $showSupportedLanguages) {
+                    Text(DictationLanguage.supportedLanguages.map(\.englishName).joined(separator: " · "))
+                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                }
+                .font(.caption)
+                .foregroundStyle(Color.bunuviSecondaryText)
                 Picker("Auto-stop on silence", selection: $controller.silenceTimeoutOption) {
                     ForEach(SilenceTimeoutOption.allCases) { Text($0.displayName).tag($0) }
                 }
@@ -338,6 +363,13 @@ private struct DictationSettings: View {
                 Toggle("Include beta updates", isOn: $updater.includesBetaUpdates).font(.callout)
             }
         }
+    }
+
+    private var languageGuidance: String {
+        if controller.language == .auto {
+            return "Detects 14 languages automatically as you speak. Pick a specific language to improve short-phrase accuracy and avoid accidental language or script switching."
+        }
+        return "Locked to \(controller.language.englishName) for better short-phrase accuracy and consistent script. Switch back to Auto-detect anytime to mix languages."
     }
 }
 
