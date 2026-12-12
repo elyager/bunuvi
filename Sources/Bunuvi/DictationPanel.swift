@@ -241,12 +241,12 @@ private struct LastDictationCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("Last dictation").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.bunuviSecondaryText)
-                if let meta {
-                    Text(meta.displaySummary)
+                if let summary = meta?.displaySummary {
+                    Text(summary)
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.bunuviAccent).lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Color.bunuviSurface, in: Capsule())
-                        .accessibilityIdentifier("last-transcription-model")
+                        .accessibilityIdentifier("last-transcription-language")
                 }
                 Spacer(minLength: 4)
                 Button {
@@ -290,8 +290,8 @@ private struct DictationSettings: View {
                     ForEach(DictationMode.allCases) { Text($0.displayName).tag($0) }
                 }
                 Text(controller.mode == .live
-                     ? "Automatic language & model selection (Cohere 2.0 Nano live)."
-                     : "Automatic language detection (Cohere 2.0 Nano, Parakeet Ultra fallback).")
+                     ? "Types words as you speak with automatic language detection."
+                     : "Transcribes when you stop with automatic language detection.")
                     .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if controller.mode == .live {

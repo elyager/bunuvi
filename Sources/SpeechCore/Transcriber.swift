@@ -22,7 +22,7 @@ package enum TranscriberError: LocalizedError {
 
     package var errorDescription: String? {
         switch self {
-        case .modelLoadFailed(let detail): "Model load failed: \(detail)"
+        case .modelLoadFailed(let detail): "Dictation setup failed: \(detail)"
         case .inferenceFailed(let detail): "Transcription failed: \(detail)"
         }
     }

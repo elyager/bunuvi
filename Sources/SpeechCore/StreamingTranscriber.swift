@@ -45,14 +45,14 @@ package actor NemotronStreamingTranscriber: StreamingTranscriber {
 
     package func append(_ samples: [Float]) throws {
         guard let session, !session.isFinished else {
-            throw TranscriberError.inferenceFailed("Nemotron streaming session is not active")
+            throw TranscriberError.inferenceFailed("Live streaming session is not active")
         }
         session.step(samples)
         partial?(session.text)
     }
 
     package func finish() throws -> String {
-        guard let session else { throw TranscriberError.modelLoadFailed("Nemotron not prepared") }
+        guard let session else { throw TranscriberError.modelLoadFailed("Live streaming is not ready") }
         session.finish()
         return session.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
