@@ -11,6 +11,11 @@ final class RecordingOverlay {
         model.phase = phase
         model.isStreaming = live
         model.detail = detail
+        if phase == .recording {
+            model.recordingStartedAt = Date()
+        } else {
+            model.recordingStartedAt = nil
+        }
         if panel == nil { panel = makePanel() }
         if let panel, let frame = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.minY + 28))
@@ -19,7 +24,10 @@ final class RecordingOverlay {
     }
 
     func update(level: Float) { model.level = level }
-    func hide() { panel?.orderOut(nil) }
+    func hide() {
+        model.recordingStartedAt = nil
+        panel?.orderOut(nil)
+    }
 
     func flash(_ message: String, detail: String? = nil, seconds: TimeInterval = 2.2) {
         flash(.notice(message, detail: detail), seconds: seconds)
@@ -68,6 +76,7 @@ final class OverlayModel: ObservableObject {
     @Published var level: Float = 0
     @Published var isStreaming = false
     @Published var detail: String?
+    @Published var recordingStartedAt: Date?
 }
 
 struct OverlayView: View {
@@ -80,6 +89,13 @@ struct OverlayView: View {
                 Image(systemName: "mic.fill").foregroundStyle(Color.bunuviAccent)
                 LevelBars(level: model.level)
                 Text(model.isStreaming ? "Streaming…" : "Listening…").foregroundStyle(Color.bunuviText)
+                if let startedAt = model.recordingStartedAt {
+                    TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                        Text(Self.formatElapsed(max(0, Int(context.date.timeIntervalSince(startedAt)))))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.bunuviSecondaryText)
+                    }
+                }
                 detailText(model.detail)
             case .transcribing:
                 ProgressView().controlSize(.small)
@@ -111,6 +127,12 @@ struct OverlayView: View {
                 .foregroundStyle(Color.bunuviSecondaryText)
                 .lineLimit(1)
         }
+    }
+
+    static func formatElapsed(_ totalSeconds: Int) -> String {
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        return String(format: "%d:%02d", minutes, seconds)
     }
 }
 

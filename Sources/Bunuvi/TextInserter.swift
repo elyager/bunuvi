@@ -175,7 +175,7 @@ enum TextInserter {
         }
     }
 
-    private static func copyItems(from pasteboard: NSPasteboard) -> [NSPasteboardItem] {
+    static func copyItems(from pasteboard: NSPasteboard) -> [NSPasteboardItem] {
         pasteboard.pasteboardItems?.map { item in
             let copy = NSPasteboardItem()
             for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
@@ -183,7 +183,7 @@ enum TextInserter {
         } ?? []
     }
 
-    private static func restore(items: [NSPasteboardItem], to pasteboard: NSPasteboard, ifChangeCount expected: Int) {
+    static func restore(items: [NSPasteboardItem], to pasteboard: NSPasteboard, ifChangeCount expected: Int) {
         guard pasteboard.changeCount == expected else { return }
         pasteboard.clearContents()
         if !items.isEmpty { pasteboard.writeObjects(items) }

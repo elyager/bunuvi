@@ -26,6 +26,25 @@ final class DictationController: ObservableObject {
         }
     }
 
+    struct SystemBridge {
+        var accessibilityGranted: () -> Bool = { Permissions.accessibilityGranted() }
+        var microphoneGranted: () -> Bool = { Permissions.microphoneGranted }
+        var insertText: (String) -> Bool = { TextInserter.insert($0) }
+        var copyToClipboard: (String) -> Void = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        var readSelectedText: @MainActor () async -> String? = { await TextInserter.readSelectedText() }
+        var captureCorrectionDestination: () -> CorrectionMonitor.Destination? = { CorrectionMonitor.Destination.capture() }
+        var makePrimaryLiveEngine: (any Transcriber) -> any StreamingTranscriber = {
+            CohereStreamingTranscriber(language: .auto, transcriber: $0)
+        }
+        var makeFallbackLiveEngine: () -> any StreamingTranscriber = {
+            NemotronStreamingTranscriber()
+        }
+        var liveRebindDelay: Duration = .milliseconds(150)
+    }
+
     private enum RecordingMode { case hold, handsFree }
 
     @Published var phase: Phase = .loadingModel
@@ -55,6 +74,7 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedMode != newValue else { return }
             storedMode = newValue
             defaults.dictationMode = newValue
+            if newValue == .live { BunuviTips.recordLiveModeUsed() }
             prepareCurrentEngine()
         }
     }
@@ -69,8 +89,10 @@ final class DictationController: ObservableObject {
     private let overlay = RecordingOverlay()
     private let sharedCohereNano: any Transcriber
     private let autoTranscriber: AutoTranscriber
-    private let captureLiveInsertion: @MainActor () -> LiveTextInsertion?
+    private let system: SystemBridge
+    private let captureLiveInsertion: @MainActor () -> (any LiveInsertionSession)?
     private let stopTailDuration: Duration
+    private let silenceTimeout: Duration
 
     private var activeLiveModelName = Engine.cohereTranscribe2Nano.shortDisplayName
     private var cancellables = Set<AnyCancellable>()
@@ -80,29 +102,38 @@ final class DictationController: ObservableObject {
     private var liveTask: Task<String, Error>?
     private var liveInput: AsyncThrowingStream<[Float], Error>.Continuation?
     private var liveSessionID: UUID?
-    private var liveInsertion: LiveTextInsertion?
+    private var liveInsertion: (any LiveInsertionSession)?
     private var liveSegments = LiveTranscriptSegments()
     private var liveInsertionGeneration = 0
     private var liveRebindTask: Task<Void, Never>?
     private var recordingLimitTask: Task<Void, Never>?
+    private var silenceMonitorTask: Task<Void, Never>?
+    private var lastSpeechActivity: ContinuousClock.Instant?
     private var stopTailTask: Task<Void, Never>?
     private var recordingMode: RecordingMode?
     private var hasStarted = false
     private var hotkeyIsRunning = false
 
     nonisolated static let defaultStopTailDuration: Duration = .milliseconds(350)
+    nonisolated static let defaultSilenceTimeout: Duration = .seconds(60)
+    nonisolated static let silenceLevelThreshold: Float = 0.04
     private static let minimumSamples = Int(AudioRecorder.sampleRate * 0.3)
     private static let hotkeyUnavailableMessage = "Shortcuts unavailable. Re-enable Bunuvi in Accessibility settings."
 
     init(defaults: UserDefaults = .standard,
          recorder: any DictationAudioRecording = AudioRecorder(),
+         sharedCohereNano: (any Transcriber)? = nil,
          autoTranscriber: AutoTranscriber? = nil,
          stopTailDuration: Duration = defaultStopTailDuration,
-         captureLiveInsertion: @escaping @MainActor () -> LiveTextInsertion? = { LiveTextInsertion() }) {
+         silenceTimeout: Duration = defaultSilenceTimeout,
+         system: SystemBridge = SystemBridge(),
+         captureLiveInsertion: @escaping @MainActor () -> (any LiveInsertionSession)? = { LiveTextInsertion() }) {
         self.defaults = defaults
         self.recorder = recorder
         self.stopTailDuration = stopTailDuration
-        let nano = CohereTranscriber(variant: .nano)
+        self.silenceTimeout = silenceTimeout
+        self.system = system
+        let nano = sharedCohereNano ?? CohereTranscriber(variant: .nano)
         self.sharedCohereNano = nano
         self.autoTranscriber = autoTranscriber ?? AutoTranscriber(nano: nano, ultra: UltraTranscriber())
         self.captureLiveInsertion = captureLiveInsertion
@@ -113,14 +144,16 @@ final class DictationController: ObservableObject {
         holdShortcut = defaults.holdShortcut
         handsFreeShortcut = defaults.handsFreeShortcut
         teachWordShortcut = defaults.teachWordShortcut
+        accessibilityGranted = system.accessibilityGranted()
+        microphoneGranted = system.microphoneGranted()
+        recorder.levelPublisher
+            .sink { [weak self] in self?.handleAudioLevel($0) }
+            .store(in: &cancellables)
     }
 
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
-        recorder.levelPublisher
-            .sink { [weak self] in self?.overlay.update(level: $0) }
-            .store(in: &cancellables)
         dictionary.$vocabulary.combineLatest(dictionary.$rules)
             .sink { [weak self] _, _ in self?.syncVocabularyToEngines() }
             .store(in: &cancellables)
@@ -149,8 +182,8 @@ final class DictationController: ObservableObject {
     }
 
     func refreshPermissions() {
-        let accessibility = Permissions.accessibilityGranted()
-        let microphone = Permissions.microphoneGranted
+        let accessibility = system.accessibilityGranted()
+        let microphone = system.microphoneGranted()
         if accessibilityGranted != accessibility { accessibilityGranted = accessibility }
         if microphoneGranted != microphone { microphoneGranted = microphone }
         guard hasStarted else { return }
@@ -192,7 +225,7 @@ final class DictationController: ObservableObject {
         teachWordShortcut = .controlOptionW
     }
 
-    private func finishShortcutCapture(_ shortcut: KeyboardShortcut?) {
+    func finishShortcutCapture(_ shortcut: KeyboardShortcut?) {
         guard let target = shortcutCaptureTarget else { return }
         shortcutCaptureTarget = nil
         guard let shortcut else { return }
@@ -213,12 +246,13 @@ final class DictationController: ObservableObject {
         case .teachWord: teachWordShortcut = shortcut
         }
         shortcutError = nil
+        BunuviTips.recordShortcutCustomized()
     }
 
     func teachSelectedWord() {
         guard phase == .idle, shortcutCaptureTarget == nil else { return }
         Task { @MainActor in
-            guard let raw = await TextInserter.readSelectedText() else { overlay.flash("Highlight a word first"); return }
+            guard let raw = await system.readSelectedText() else { overlay.flash("Highlight a word first"); return }
             let cleaned = CorrectionDictionary.cleanWord(raw)
             let wordCount = cleaned.split(whereSeparator: \.isWhitespace).count
             guard cleaned.count >= 2 else { overlay.flash("Highlight a word first"); return }
@@ -232,6 +266,17 @@ final class DictationController: ObservableObject {
         prepareCurrentEngine()
     }
 
+    func resetToStandardMode() {
+        guard storedMode != .standard else { return }
+        modelPreparationTask?.cancel()
+        modelPreparationTask = nil
+        storedMode = .standard
+        defaults.dictationMode = .standard
+        if phase == .idle || phase == .loadingModel {
+            prepareCurrentEngine()
+        }
+    }
+
     func holdShortcutPressed() {
         if mode == .live { toggleHandsFree() } else { beginRecording(mode: .hold) }
     }
@@ -241,17 +286,18 @@ final class DictationController: ObservableObject {
         endRecording()
     }
 
-    private func toggleHandsFree() {
+    func toggleHandsFree() {
         if phase == .recording, recordingMode == .handsFree || mode == .live { endRecording() }
         else if phase == .idle { beginRecording(mode: .handsFree) }
     }
 
-    private func prepareCurrentEngine() {
+    func prepareCurrentEngine() {
         guard modelPreparationTask == nil, phase == .idle || phase == .loadingModel else { return }
         let selectedMode = mode
         let previousLive = liveTranscriber
         liveTranscriber = nil; modelReady = false; lastError = nil; phase = .loadingModel
         let sharedNano = sharedCohereNano, router = autoTranscriber
+        let makePrimary = system.makePrimaryLiveEngine, makeFallback = system.makeFallbackLiveEngine
 
         modelPreparationTask = Task { [weak self] in
             await previousLive?.cleanup()
@@ -259,14 +305,14 @@ final class DictationController: ObservableObject {
             let failure: String?
             do {
                 if selectedMode == .live {
-                    let cohere = LiveStreamingTranscriber(engine: CohereStreamingTranscriber(language: .auto, transcriber: sharedNano))
+                    let cohere = LiveStreamingTranscriber(engine: makePrimary(sharedNano))
                     do {
                         try await cohere.prepare()
                         self.liveTranscriber = cohere
                         self.activeLiveModelName = Engine.cohereTranscribe2Nano.shortDisplayName
                     } catch {
                         Log.asr.error("Cohere Nano live streaming unavailable, falling back to Nemotron: \(error.localizedDescription, privacy: .public)")
-                        let fallback = LiveStreamingTranscriber(engine: NemotronStreamingTranscriber())
+                        let fallback = LiveStreamingTranscriber(engine: makeFallback())
                         try await fallback.prepare()
                         self.liveTranscriber = fallback
                         self.activeLiveModelName = "Nemotron 3.5"
@@ -342,8 +388,11 @@ final class DictationController: ObservableObject {
             phase = .recording
             overlay.show(phase: .recording, live: self.mode == .live, detail: self.mode == .live ? activeLiveModelName : nil)
             recordingLimitTask = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                do { try await Task.sleep(for: .seconds(AudioRecorder.maxRecordingDurationSeconds)) } catch { return }
                 self?.endRecording(immediate: true)
+            }
+            if mode == .handsFree || self.mode == .live {
+                startSilenceMonitor()
             }
         } catch {
             Log.app.error("recorder start failed: \(error.localizedDescription, privacy: .public)")
@@ -358,9 +407,12 @@ final class DictationController: ObservableObject {
         resetLiveInsertion()
         let generation = liveInsertionGeneration
         liveSegments.beginSegment()
+        let rebindDelay = system.liveRebindDelay
         liveRebindTask = Task { [weak self] in
             await previous?.waitForPendingUpdate()
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            if rebindDelay > .zero {
+                do { try await Task.sleep(for: rebindDelay) } catch { return }
+            }
             guard let self, !Task.isCancelled, self.liveInsertionGeneration == generation,
                   self.phase == .recording || self.phase == .transcribing else { return }
             self.liveInsertion = self.captureLiveInsertion()
@@ -400,6 +452,7 @@ final class DictationController: ObservableObject {
     private func endRecording(immediate: Bool = false) {
         guard phase == .recording else { return }
         recordingLimitTask?.cancel(); recordingLimitTask = nil
+        stopSilenceMonitor()
         recordingMode = nil
         phase = .transcribing
         overlay.show(phase: .transcribing)
@@ -415,10 +468,43 @@ final class DictationController: ObservableObject {
         }
     }
 
+    private func handleAudioLevel(_ level: Float) {
+        overlay.update(level: level)
+        if phase == .recording, level >= Self.silenceLevelThreshold {
+            lastSpeechActivity = .now
+        }
+    }
+
+    func startSilenceMonitor() {
+        stopSilenceMonitor()
+        guard silenceTimeout > .zero else { return }
+        lastSpeechActivity = .now
+        let timeout = silenceTimeout
+        let pollInterval = max(.milliseconds(20), min(.seconds(1), timeout / 4))
+        silenceMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: pollInterval) } catch { return }
+                guard let self, self.phase == .recording else { return }
+                if let lastActivity = self.lastSpeechActivity,
+                   ContinuousClock.now - lastActivity >= timeout {
+                    Log.app.info("auto-stopping hands-free recording after silence timeout")
+                    self.endRecording(immediate: true)
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopSilenceMonitor() {
+        silenceMonitorTask?.cancel()
+        silenceMonitorTask = nil
+        lastSpeechActivity = nil
+    }
+
     private func finalizeStoppedRecording() {
-        let samples = recorder.stop()
-        guard samples.count >= Self.minimumSamples else {
-            Log.app.info("discarding: only \(samples.count, privacy: .public) samples")
+        let recording = recorder.stopRecording()
+        guard recording.sampleCount >= Self.minimumSamples else {
+            Log.app.info("discarding: only \(recording.sampleCount, privacy: .public) samples")
             discardLiveRecording()
             return
         }
@@ -440,7 +526,7 @@ final class DictationController: ObservableObject {
                     usedModelName = liveModelName
                     detectedLanguage = LanguageDetector.detect(in: rawText)
                 } else {
-                    let outcome = try await router.transcribeAuto(samples)
+                    let outcome = try await router.transcribeAuto(recording)
                     rawText = outcome.text
                     usedModelName = outcome.engine.shortDisplayName
                     detectedLanguage = outcome.detectedLanguage
@@ -453,6 +539,7 @@ final class DictationController: ObservableObject {
                 }
                 let meta = TranscriptionMetadata(modelName: usedModelName, detectedLanguage: detectedLanguage)
                 lastTranscription = text; lastTranscriptionMeta = meta; lastError = nil
+                BunuviTips.recordDictationCompleted(mode: streamingTask != nil ? .live : .standard)
 
                 if streamingTask != nil {
                     await liveRebindTask?.value
@@ -481,9 +568,9 @@ final class DictationController: ObservableObject {
     }
 
     private func deliverBatchText(_ text: String, meta: TranscriptionMetadata) {
-        let correctionDestination = CorrectionMonitor.Destination.capture()
-        if Permissions.accessibilityGranted() {
-            if TextInserter.insert(text) {
+        let correctionDestination = system.captureCorrectionDestination()
+        if system.accessibilityGranted() {
+            if system.insertText(text) {
                 Log.app.info("inserting via synthetic paste")
                 overlay.flashCompleted(meta.displaySummary)
             } else {
@@ -492,8 +579,7 @@ final class DictationController: ObservableObject {
             }
         } else {
             Log.app.error("accessibility not granted — copied to clipboard instead")
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            system.copyToClipboard(text)
             accessibilityGranted = false
             overlay.flash("Copied — enable Accessibility to insert text", detail: meta.displaySummary)
         }
@@ -509,6 +595,7 @@ final class DictationController: ObservableObject {
     private func discardLiveRecording(message: String? = nil) {
         let task = liveTask
         liveSessionID = nil; liveTask = nil
+        stopSilenceMonitor()
         resetLiveInsertion()
         liveInput?.finish(throwing: CancellationError()); liveInput = nil
         task?.cancel()
@@ -521,8 +608,9 @@ final class DictationController: ObservableObject {
 
     private func streamingFailed(_ error: Error, sessionID: UUID) {
         guard liveSessionID == sessionID, phase == .recording else { return }
-        _ = recorder.stop()
+        _ = recorder.stopRecording()
         recordingLimitTask?.cancel(); recordingLimitTask = nil; recordingMode = nil
+        stopSilenceMonitor()
         liveInput?.finish(throwing: error); liveInput = nil; liveTask = nil; liveSessionID = nil
         resetLiveInsertion()
         if !liveTranscription.isEmpty {

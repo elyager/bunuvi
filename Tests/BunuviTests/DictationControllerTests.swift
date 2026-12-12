@@ -5,211 +5,566 @@ import Combine
 
 @MainActor
 final class DictationControllerTests: XCTestCase {
-    func testLiveTextUpdateWithoutEditableDestinationDoesNotStopListening() async throws {
-        let suite = "LiveListeningTests.\(UUID().uuidString)"
+    // MARK: - Helpers
+
+    private func makeDefaults() throws -> (UserDefaults, String) {
+        let suite = "DictationControllerTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.dictationMode = .live
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return (defaults, suite)
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for condition", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private final class TestHarness {
+        var accessibilityGranted = true
+        var microphoneGranted = true
+        var insertedTexts: [String] = []
+        var copiedTexts: [String] = []
+        var insertShouldSucceed = true
+        var selectedText: String?
+
+        var bridge: DictationController.SystemBridge {
+            var b = DictationController.SystemBridge()
+            b.accessibilityGranted = { [unowned self] in self.accessibilityGranted }
+            b.microphoneGranted = { [unowned self] in self.microphoneGranted }
+            b.insertText = { [unowned self] text in
+                self.insertedTexts.append(text)
+                return self.insertShouldSucceed
+            }
+            b.copyToClipboard = { [unowned self] text in
+                self.copiedTexts.append(text)
+            }
+            b.readSelectedText = { [unowned self] in self.selectedText }
+            b.captureCorrectionDestination = { nil }
+            b.liveRebindDelay = .zero
+            return b
+        }
+    }
+
+    private actor StubTranscriber: Transcriber {
+        let output: String
+        let shouldFailPrepare: Bool
+        let shouldFailTranscribe: Bool
+        private(set) var lastSampleCount = 0
+        private(set) var transcribeCount = 0
+        private(set) var lastVocabulary: [String] = []
+
+        init(output: String = "", shouldFailPrepare: Bool = false, shouldFailTranscribe: Bool = false) {
+            self.output = output
+            self.shouldFailPrepare = shouldFailPrepare
+            self.shouldFailTranscribe = shouldFailTranscribe
+        }
+
+        func prepare() async throws {
+            if shouldFailPrepare { throw TranscriberError.modelLoadFailed("stub prepare error") }
+        }
+
+        func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+            transcribeCount += 1
+            lastSampleCount = samples.count
+            if shouldFailTranscribe { throw TranscriberError.inferenceFailed("stub inference error") }
+            return output
+        }
+
+        func updateVocabulary(_ terms: [String]) async {
+            lastVocabulary = terms
+        }
+    }
+
+    private final class FakeRecorder: DictationAudioRecording {
+        var peak: Float = 0.2
+        var starts = 0
+        var stops = 0
+        var samplesToReturn: [Float] = []
+        var stoppedSampleCount = 0
+        var startError: Error?
+        var onSamplesCallback: (@Sendable ([Float]) -> Void)?
+        let levelSubject = PassthroughSubject<Float, Never>()
+        var levelPublisher: AnyPublisher<Float, Never> { levelSubject.eraseToAnyPublisher() }
+
+        func start(onSamples: (@Sendable ([Float]) -> Void)?) throws {
+            if let startError { throw startError }
+            starts += 1
+            onSamplesCallback = onSamples
+        }
+
+        func stop() -> [Float] {
+            stops += 1
+            onSamplesCallback = nil
+            stoppedSampleCount = samplesToReturn.count
+            return samplesToReturn
+        }
+    }
+
+    @MainActor
+    private final class FakeLiveInsertion: LiveInsertionSession {
+        var destination: CorrectionMonitor.Destination?
+        var hasSameFocus = true
+        var shouldSucceed = true
+        private(set) var updates: [String] = []
+        private(set) var cancelled = false
+
+        func update(_ text: String) async -> Bool {
+            updates.append(text)
+            return shouldSucceed
+        }
+
+        func cancel() { cancelled = true }
+        func waitForPendingUpdate() async {}
+    }
+
+    private actor FakeStreamingEngine: StreamingTranscriber {
+        let shouldFailPrepare: Bool
+        let appendError: Error?
+        let finishOutput: String
+        private var partial: (@Sendable (String) -> Void)?
+        private(set) var prepares = 0
+        private(set) var appendedSamples = 0
+        private(set) var cleanups = 0
+
+        init(shouldFailPrepare: Bool = false, appendError: Error? = nil, finishOutput: String = "final live text") {
+            self.shouldFailPrepare = shouldFailPrepare
+            self.appendError = appendError
+            self.finishOutput = finishOutput
+        }
+
+        func prepare(partial: @escaping @Sendable (String) -> Void,
+                     utterance: @escaping @Sendable (String) -> Void) async throws {
+            prepares += 1
+            if shouldFailPrepare { throw TranscriberError.modelLoadFailed("stream prepare failed") }
+            self.partial = partial
+        }
+
+        func append(_ samples: [Float]) async throws {
+            if let appendError { throw appendError }
+            appendedSamples += samples.count
+            partial?("partial \(appendedSamples)")
+        }
+
+        func finish() async throws -> String { finishOutput }
+        func cleanup() async { cleanups += 1; partial = nil }
+    }
+
+    // MARK: - Standard Mode End-to-End
+
+    func testStandardHoldDictationAppliesDictionaryInsertsTextAndPopulatesMetadata() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
         let recorder = FakeRecorder()
-        let controller = DictationController(defaults: defaults, recorder: recorder, stopTailDuration: .zero, captureLiveInsertion: { nil })
-        controller.phase = .recording
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "Please open jager notes today.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
 
-        await controller.receiveLiveTranscription("First words")
-        await controller.receiveLiveTranscription("First words and more speech")
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        controller.dictionary.learn(original: "Please open jager today", corrected: "Please open Yager today")
 
-        XCTAssertEqual(controller.phase, .recording, "A refused field update must not end live capture")
-        XCTAssertEqual(recorder.stops, 0)
-        XCTAssertEqual(controller.liveTranscription, "First words and more speech")
-        XCTAssertNotNil(controller.lastError)
-
-        controller.holdShortcutReleased()
-        XCTAssertEqual(controller.phase, .recording, "Live mode uses press-to-toggle, not hold-to-talk")
-        XCTAssertEqual(recorder.stops, 0)
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
 
         controller.holdShortcutPressed()
-        XCTAssertEqual(recorder.stops, 1, "The next explicit press stops live capture")
+        XCTAssertEqual(controller.phase, .recording)
+        XCTAssertEqual(recorder.starts, 1)
+
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && !controller.lastTranscription.isEmpty }
+
+        XCTAssertEqual(recorder.stops, 1)
+        XCTAssertEqual(controller.lastTranscription, "Please open Yager notes today.")
+        XCTAssertEqual(harness.insertedTexts, ["Please open Yager notes today."])
+        XCTAssertTrue(harness.copiedTexts.isEmpty)
+        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, Engine.cohereTranscribe2Nano.shortDisplayName)
+        XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .english)
+        XCTAssertEqual(controller.lastTranscriptionMeta?.displaySummary, "Cohere 2.0 Nano · EN")
+    }
+
+    func testStandardModeDiscardsShortClipsAndSilenceWithoutCallingTranscriber() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        let stub = StubTranscriber(output: "should not run")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        // 1. Short clip (< 0.3s)
+        recorder.samplesToReturn = Array(repeating: 0.2, count: Int(AudioRecorder.sampleRate * 0.1))
+        recorder.peak = 0.2
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
         XCTAssertEqual(controller.phase, .idle)
+
+        // 2. Silence (peak <= 0.005)
+        recorder.samplesToReturn = Array(repeating: 0.001, count: Int(AudioRecorder.sampleRate * 0.6))
+        recorder.peak = 0.001
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+        XCTAssertEqual(controller.phase, .idle)
+
+        let calls = await stub.transcribeCount
+        XCTAssertEqual(calls, 0)
+        XCTAssertTrue(harness.insertedTexts.isEmpty)
+    }
+
+    func testStandardModeHandlesAccessibilityLostDuringBatchDeliveryAndInferenceError() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "Copied safely to clipboard.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.holdShortcutPressed()
+        // Accessibility revoked before delivery -> copies via bridge instead of inserting.
+        harness.accessibilityGranted = false
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && !harness.copiedTexts.isEmpty }
+
+        XCTAssertEqual(harness.copiedTexts, ["Copied safely to clipboard."])
+        XCTAssertTrue(harness.insertedTexts.isEmpty)
+        XCTAssertFalse(controller.accessibilityGranted)
+
+        // Transcription failure recovers to .idle and sets lastError.
+        harness.accessibilityGranted = true
+        let failingStub = StubTranscriber(shouldFailTranscribe: true)
+        let failingRouter = AutoTranscriber(nano: failingStub, ultra: failingStub)
+        let failingController = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: failingStub,
+            autoTranscriber: failingRouter,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        failingController.prepareCurrentEngine()
+        try await waitUntil { failingController.modelReady && failingController.phase == .idle }
+
+        failingController.holdShortcutPressed()
+        failingController.holdShortcutReleased()
+        try await waitUntil { failingController.phase == .idle && failingController.lastError != nil }
+        XCTAssertNotNil(failingController.lastError)
     }
 
     func testStopTailKeepsRecorderRunningBrieflyToCaptureFinalWord() async throws {
         XCTAssertGreaterThan(DictationController.defaultStopTailDuration, .zero)
         XCTAssertLessThanOrEqual(AudioRecorder.tapBufferSize, 1024)
 
-        let suite = "StopTailTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.dictationMode = .live
-
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
         let recorder = FakeRecorder()
         recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.5))
         let stub = StubTranscriber(output: "hello world")
         let router = AutoTranscriber(nano: stub, ultra: stub)
-        try await router.prepare()
+
         let controller = DictationController(
             defaults: defaults,
             recorder: recorder,
+            sharedCohereNano: stub,
             autoTranscriber: router,
-            stopTailDuration: .milliseconds(80),
+            stopTailDuration: .milliseconds(60),
+            system: harness.bridge,
             captureLiveInsertion: { nil }
         )
-        controller.phase = .recording
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
 
         controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+
         // UI transitions immediately to .transcribing while the recorder keeps capturing the tail.
         XCTAssertEqual(controller.phase, .transcribing)
         XCTAssertEqual(recorder.stops, 0)
 
-        // Pressing the shortcut again during the tail must not double-stop.
-        controller.holdShortcutPressed()
+        // Extra release or toggle during tail must not double-stop.
+        controller.holdShortcutReleased()
         XCTAssertEqual(recorder.stops, 0)
 
         // Simulate final-word samples arriving during the tail window.
         recorder.samplesToReturn.append(contentsOf: Array(repeating: 0.3, count: Int(AudioRecorder.sampleRate * 0.1)))
 
-        try await Task.sleep(for: .milliseconds(160))
+        try await waitUntil { controller.phase == .idle && controller.lastTranscription == "hello world" }
         XCTAssertEqual(recorder.stops, 1)
         XCTAssertEqual(recorder.stoppedSampleCount, Int(AudioRecorder.sampleRate * 0.6))
         let transcribedCount = await stub.lastSampleCount
         XCTAssertEqual(transcribedCount, Int(AudioRecorder.sampleRate * 0.6))
     }
 
-    private actor StubTranscriber: Transcriber {
-        let output: String
-        private(set) var lastSampleCount = 0
-        init(output: String) { self.output = output }
-        func prepare() async throws {}
-        func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-            lastSampleCount = samples.count
-            return output
-        }
-    }
+    // MARK: - Live Mode End-to-End
 
-    private final class FakeRecorder: DictationAudioRecording {
-        var peak: Float = 0.1
-        var stops = 0
-        var samplesToReturn: [Float] = []
-        var stoppedSampleCount = 0
-        var levelPublisher: AnyPublisher<Float, Never> { Just(0).eraseToAnyPublisher() }
-        func start(onSamples: (@Sendable ([Float]) -> Void)?) { }
-        func stop() -> [Float] {
-            stops += 1
-            stoppedSampleCount = samplesToReturn.count
-            return samplesToReturn
-        }
-    }
-
-    func testBusyDictationPreservesActiveAndSavedConfiguration() async throws {
-        try withController { controller, defaults in
-            for phase in [DictationController.Phase.loadingModel, .recording, .transcribing] {
-                controller.phase = phase
-                controller.mode = .live
-
-                XCTAssertEqual(controller.mode, .standard)
-                XCTAssertEqual(defaults.dictationMode, .standard)
-                XCTAssertEqual(controller.phase, phase)
-                XCTAssertFalse(controller.canEditSettings)
-                XCTAssertFalse(controller.canCaptureShortcut)
-            }
-        }
-    }
-
-    func testLiveModeRoundTrips() throws {
-        let suite = "LiveSettingsTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(defaults.dictationMode, .standard)
+    func testLiveModeFallsBackToNemotronDeliversPartialsAndCompletesCleanly() async throws {
+        let (defaults, _) = try makeDefaults()
         defaults.dictationMode = .live
-        let controller = DictationController(defaults: defaults)
-        XCTAssertEqual(controller.mode, .live)
-    }
-
-    func testRecordingRejectsShortcutResetAndCapture() async throws {
-        try withController { controller, defaults in
-            let hold = controller.holdShortcut
-            let handsFree = controller.handsFreeShortcut
-            controller.phase = .recording
-
-            controller.restoreDefaultShortcuts()
-            controller.captureShortcut(for: .hold)
-            controller.captureShortcut(for: .handsFree)
-
-            XCTAssertEqual(controller.phase, .recording)
-            XCTAssertNil(controller.shortcutCaptureTarget)
-            XCTAssertEqual(controller.holdShortcut, hold)
-            XCTAssertEqual(controller.handsFreeShortcut, handsFree)
-            XCTAssertEqual(defaults.holdShortcut, hold)
-            XCTAssertEqual(defaults.handsFreeShortcut, handsFree)
-        }
-    }
-
-    func testCancelCaptureClearsInlineStateWithoutChangingDictation() async throws {
-        try withController { controller, defaults in
-            let hold = controller.holdShortcut
-            let handsFree = controller.handsFreeShortcut
-            for phase in [DictationController.Phase.idle, .recording, .transcribing] {
-                controller.phase = phase
-                controller.shortcutCaptureTarget = .hold
-                controller.shortcutError = "Previous capture error"
-
-                controller.cancelShortcutCapture()
-
-                XCTAssertNil(controller.shortcutCaptureTarget)
-                XCTAssertNil(controller.shortcutError)
-                XCTAssertEqual(controller.phase, phase)
-                XCTAssertEqual(defaults.holdShortcut, hold)
-                XCTAssertEqual(defaults.handsFreeShortcut, handsFree)
-            }
-        }
-    }
-
-    func testTranscriptionMetadataFormatsSummaryAndPopulatesAfterTranscription() async throws {
-        let withLanguage = DictationController.TranscriptionMetadata(
-            modelName: "Cohere 2.0 Nano",
-            detectedLanguage: .english
-        )
-        XCTAssertEqual(withLanguage.displaySummary, "Cohere 2.0 Nano · EN")
-
-        let unknownLanguage = DictationController.TranscriptionMetadata(
-            modelName: "Parakeet Ultra",
-            detectedLanguage: .unknown
-        )
-        XCTAssertEqual(unknownLanguage.displaySummary, "Parakeet Ultra")
-
-        let suite = "MetadataTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.dictationMode = .live
+        let harness = TestHarness()
+        let primaryEngine = FakeStreamingEngine(shouldFailPrepare: true)
+        let fallbackEngine = FakeStreamingEngine(finishOutput: "Hello live world, this is a streaming test.")
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _ in primaryEngine }
+        bridge.makeFallbackLiveEngine = { fallbackEngine }
 
         let recorder = FakeRecorder()
         recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
-        let stub = StubTranscriber(output: "This is a quick English test.")
-        let router = AutoTranscriber(nano: stub, ultra: stub)
-        try await router.prepare()
+        let insertion = FakeLiveInsertion()
+
         let controller = DictationController(
             defaults: defaults,
             recorder: recorder,
-            autoTranscriber: router,
             stopTailDuration: .zero,
-            captureLiveInsertion: { nil }
+            system: bridge,
+            captureLiveInsertion: { insertion }
         )
-        controller.phase = .recording
-        controller.holdShortcutPressed()
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
 
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(controller.lastTranscription, "This is a quick English test.")
-        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, Engine.cohereTranscribe2Nano.shortDisplayName)
+        // Live mode starts on press and ignores release (press-to-toggle).
+        controller.holdShortcutPressed()
+        XCTAssertEqual(controller.phase, .recording)
+        controller.holdShortcutReleased()
+        XCTAssertEqual(controller.phase, .recording)
+
+        // Feed audio samples -> triggers partial delivery into FakeLiveInsertion.
+        recorder.onSamplesCallback?(Array(repeating: 0.2, count: 1600))
+        try await waitUntil { !insertion.updates.isEmpty }
+        XCTAssertEqual(insertion.updates.first, "partial 1600")
+        XCTAssertNil(controller.lastError)
+
+        // Next press stops live capture and delivers the final transcript.
+        controller.holdShortcutPressed()
+        try await waitUntil { controller.phase == .idle && controller.lastTranscription == "Hello live world, this is a streaming test." }
+
+        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, "Nemotron 3.5")
         XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .english)
+        XCTAssertEqual(insertion.updates.last, "Hello live world, this is a streaming test.")
     }
 
-    private func withController(_ body: (DictationController, UserDefaults) throws -> Void) throws {
-        let suiteName = "DictationControllerTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        defaults.holdShortcut = KeyboardShortcut(modifierKeyCodes: [59], keyCode: 36)
-        defaults.handsFreeShortcut = KeyboardShortcut(modifierKeyCodes: [55, 58], keyCode: 49)
+    func testLiveModeWithoutEditableDestinationKeepsListeningAndStreamingErrorPreservesPartial() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.dictationMode = .live
+        let harness = TestHarness()
+        let failingStream = FakeStreamingEngine(appendError: TranscriberError.inferenceFailed("stream dropped"))
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _ in failingStream }
 
-        // Deliberately do not call start(): these guards need no models,
-        // microphone capture, permission prompts, or global event tap.
-        try body(DictationController(defaults: defaults), defaults)
+        let recorder = FakeRecorder()
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            stopTailDuration: .zero,
+            system: bridge,
+            captureLiveInsertion: { nil }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.holdShortcutPressed()
+        XCTAssertEqual(controller.phase, .recording)
+
+        // Refused live field update sets lastError but keeps listening.
+        await controller.receiveLiveTranscription("First partial words")
+        XCTAssertEqual(controller.phase, .recording)
+        XCTAssertEqual(controller.liveTranscription, "First partial words")
+        XCTAssertNotNil(controller.lastError)
+
+        // Streaming engine error stops recorder, preserves partial text as lastTranscription, and returns to .idle.
+        recorder.onSamplesCallback?(Array(repeating: 0.2, count: 1600))
+        try await waitUntil { controller.phase == .idle }
+
+        XCTAssertEqual(recorder.stops, 1)
+        XCTAssertEqual(controller.lastTranscription, "First partial words")
+        XCTAssertTrue(controller.lastError?.contains("stream dropped") == true)
+    }
+
+    func testSilenceAutoStopEndsHandsFreeRecordingAfterInactivity() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.5))
+        let stub = StubTranscriber(output: "still speaking")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            silenceTimeout: .milliseconds(120),
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.toggleHandsFree()
+        XCTAssertEqual(controller.phase, .recording)
+
+        // Speech activity resets the silence timer.
+        try await Task.sleep(for: .milliseconds(60))
+        recorder.levelSubject.send(0.2)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(controller.phase, .recording, "Speech activity must reset the silence timer")
+        XCTAssertEqual(recorder.stops, 0)
+
+        // Quiet levels do not reset the timer, so it auto-stops after silenceTimeout.
+        recorder.levelSubject.send(0.01)
+        try await waitUntil { recorder.stops == 1 && controller.phase == .idle }
+        XCTAssertEqual(controller.lastTranscription, "still speaking")
+    }
+
+    // MARK: - Shortcuts, Settings Guards, and Teach Word
+
+    func testShortcutCaptureValidationRejectsInvalidModifierOnlyAndDuplicateShortcuts() throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let controller = DictationController(defaults: defaults, system: harness.bridge)
+        controller.phase = .idle
+
+        // 1. Missing modifier rejected.
+        controller.shortcutCaptureTarget = .hold
+        controller.finishShortcutCapture(KeyboardShortcut(modifierKeyCodes: [], keyCode: 49))
+        XCTAssertEqual(controller.shortcutError, "Shortcuts must include a modifier key.")
+        XCTAssertEqual(controller.holdShortcut, .rightOption)
+
+        // 2. Modifier-only rejected for hands-free and teach-word, allowed for hold.
+        controller.shortcutCaptureTarget = .handsFree
+        controller.finishShortcutCapture(KeyboardShortcut(modifierKeyCodes: [59], keyCode: nil))
+        XCTAssertEqual(controller.shortcutError, "Hands-Free Dictation needs a modifier and another key.")
+
+        controller.shortcutCaptureTarget = .teachWord
+        controller.finishShortcutCapture(KeyboardShortcut(modifierKeyCodes: [59], keyCode: nil))
+        XCTAssertEqual(controller.shortcutError, "Remember Word needs a modifier and another key.")
+
+        // 3. Duplicate shortcut rejected.
+        controller.shortcutCaptureTarget = .hold
+        controller.finishShortcutCapture(.functionSpace)
+        XCTAssertEqual(controller.shortcutError, "Shortcuts must be different.")
+
+        // 4. Valid unique shortcut saved and persisted.
+        let custom = KeyboardShortcut(modifierKeyCodes: [59], keyCode: 36)
+        controller.shortcutCaptureTarget = .hold
+        controller.finishShortcutCapture(custom)
+        XCTAssertNil(controller.shortcutError)
+        XCTAssertEqual(controller.holdShortcut, custom)
+        XCTAssertEqual(defaults.holdShortcut, custom)
+    }
+
+    func testTeachSelectedWordEnforcesLengthAndWordCountGuards() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let controller = DictationController(defaults: defaults, system: harness.bridge)
+        controller.phase = .idle
+
+        // Empty / too short / too many words -> ignored.
+        for invalid in [nil, "a", "one two three four five", String(repeating: "x", count: 61)] as [String?] {
+            harness.selectedText = invalid
+            controller.teachSelectedWord()
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertTrue(controller.dictionary.vocabulary.isEmpty, "Should reject: \(String(describing: invalid))")
+        }
+
+        // Valid word with surrounding punctuation is cleaned and saved.
+        harness.selectedText = "  \"Bunuvi!\" "
+        controller.teachSelectedWord()
+        try await waitUntil { controller.dictionary.vocabulary == ["Bunuvi"] }
+        XCTAssertEqual(controller.dictionary.vocabulary, ["Bunuvi"])
+    }
+
+    func testBusyPhasesBlockModeChangesAndShortcutEdits() throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let controller = DictationController(defaults: defaults, system: harness.bridge)
+        let hold = controller.holdShortcut
+        let handsFree = controller.handsFreeShortcut
+
+        for phase in [DictationController.Phase.loadingModel, .recording, .transcribing] {
+            controller.phase = phase
+            controller.mode = .live
+            controller.restoreDefaultShortcuts()
+            controller.captureShortcut(for: .hold)
+
+            XCTAssertEqual(controller.mode, .standard)
+            XCTAssertEqual(defaults.dictationMode, .standard)
+            XCTAssertNil(controller.shortcutCaptureTarget)
+            XCTAssertEqual(controller.holdShortcut, hold)
+            XCTAssertEqual(controller.handsFreeShortcut, handsFree)
+            XCTAssertFalse(controller.canEditSettings)
+            XCTAssertFalse(controller.canCaptureShortcut)
+        }
+    }
+
+    func testResetToStandardModeCancelsLivePreparationAndLoadsStandardRouter() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.dictationMode = .live
+        let harness = TestHarness()
+        let stub = StubTranscriber(output: "standard ok")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(shouldFailPrepare: true) }
+        bridge.makeFallbackLiveEngine = { FakeStreamingEngine(shouldFailPrepare: true) }
+
+        let controller = DictationController(
+            defaults: defaults,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            system: bridge
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.phase == .idle && !controller.modelReady }
+
+        controller.resetToStandardMode()
+        XCTAssertEqual(controller.mode, .standard)
+        XCTAssertEqual(defaults.dictationMode, .standard)
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+    }
+
+    func testOverlayElapsedTimeFormatting() {
+        XCTAssertEqual(OverlayView.formatElapsed(0), "0:00")
+        XCTAssertEqual(OverlayView.formatElapsed(9), "0:09")
+        XCTAssertEqual(OverlayView.formatElapsed(65), "1:05")
+        XCTAssertEqual(OverlayView.formatElapsed(3600), "60:00")
     }
 }

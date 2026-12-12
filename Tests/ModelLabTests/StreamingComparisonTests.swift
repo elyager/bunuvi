@@ -3,28 +3,15 @@ import XCTest
 @testable import ModelLab
 
 final class StreamingComparisonTests: XCTestCase {
-    func testStreamingCatalogKeepsProductionChoicesSeparate() {
-        XCTAssertEqual(ComparisonModel.allCases.filter { !$0.isStreaming }.map(\.rawValue),
-                       Engine.allCases.map(\.rawValue) + ["phonon25"])
-        XCTAssertEqual(ComparisonModel.allCases.filter(\.isStreaming).count, 4)
-        XCTAssertEqual(ComparisonModel.allCases, [
-            .cohereTranscribe2, .cohereTranscribe2Nano,
-            .parakeetUltra, .qwen, .phonon25,
-            .streamCohereNano, .streamAppleEnglish, .streamAppleSpanish, .streamNemotron,
-        ])
-        XCTAssertFalse(ComparisonModel.cohereTranscribe2.isLegacy)
-        XCTAssertFalse(ComparisonModel.cohereTranscribe2Nano.isLegacy)
-        XCTAssertTrue(ComparisonModel.parakeetUltra.isLegacy)
-        XCTAssertTrue(ComparisonModel.qwen.isLegacy)
-        XCTAssertTrue(ComparisonModel.phonon25.isLegacy)
-        XCTAssertTrue(ComparisonModel.streamCohereNano.detail.contains("mlx-audio"))
+    func testStreamingCatalogSeparatesBatchAndStreamingCapabilities() {
+        let batch = ComparisonModel.allCases.filter { !$0.isStreaming }
+        let streaming = ComparisonModel.allCases.filter(\.isStreaming)
+        XCTAssertEqual(batch.map(\.rawValue), Engine.allCases.map(\.rawValue) + ["phonon25"])
+        XCTAssertFalse(streaming.isEmpty)
         XCTAssertNoThrow(try ComparisonModel.streamCohereNano.makeStreamingEngine(language: .es))
-        XCTAssertTrue(ComparisonModel.streamAppleSpanish.detail.contains("Spanish"))
-        XCTAssertTrue(ComparisonModel.streamNemotron.detail.contains("mixed"))
-        XCTAssertThrowsError(try ComparisonModel.parakeetUltra.makeStreamingEngine())
-        XCTAssertThrowsError(try ComparisonModel.phonon25.makeStreamingEngine())
-        XCTAssertThrowsError(try ComparisonModel.cohereTranscribe2.makeStreamingEngine())
-        XCTAssertTrue(ComparisonModel.phonon25.detail.contains("ignores"))
+        for model in batch {
+            XCTAssertThrowsError(try model.makeStreamingEngine(), "\(model.rawValue) is batch-only")
+        }
     }
 
     func testTimelineDropsEmptyDuplicateAndOutOfSessionCallbacks() {

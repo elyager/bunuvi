@@ -1,11 +1,13 @@
 import AppKit
 import SpeechCore
 import SwiftUI
+import TipKit
 
 struct DictationPanel: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var updater: UpdaterController
     var onCheckForUpdates: () -> Void = {}
+    var onShowOnboarding: () -> Void = {}
     @State private var page: PanelPage = .home
 
     var body: some View {
@@ -25,15 +27,18 @@ struct DictationPanel: View {
             Divider()
             switch page {
             case .home:
-                DictationHome(controller: controller) {
-                    controller.cancelShortcutCapture(); page = .words
-                }
+                DictationHome(
+                    controller: controller,
+                    showWords: { controller.cancelShortcutCapture(); page = .words },
+                    showSettings: { controller.cancelShortcutCapture(); page = .settings }
+                )
                 .onDisappear { controller.cancelShortcutCapture() }
             case .settings:
                 DictationSettings(
                     controller: controller,
                     updater: updater,
                     words: { controller.cancelShortcutCapture(); page = .words },
+                    showOnboarding: onShowOnboarding,
                     checkForUpdates: onCheckForUpdates
                 )
             case .words:
@@ -137,9 +142,16 @@ private struct DictationHome: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var dictionary: CorrectionDictionary
     let showWords: () -> Void
+    let showSettings: () -> Void
 
-    init(controller: DictationController, showWords: @escaping () -> Void) {
-        self.controller = controller; self.dictionary = controller.dictionary; self.showWords = showWords
+    private let liveStreamingTip = LiveStreamingTip()
+    private let rebindShortcutTip = RebindShortcutTip()
+
+    init(controller: DictationController, showWords: @escaping () -> Void, showSettings: @escaping () -> Void) {
+        self.controller = controller
+        self.dictionary = controller.dictionary
+        self.showWords = showWords
+        self.showSettings = showSettings
     }
 
     var body: some View {
@@ -175,6 +187,13 @@ private struct DictationHome: View {
                 Text(error).font(.caption).foregroundStyle(Color.bunuviWarning)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            TipView(liveStreamingTip) { action in
+                if action.id == "open-settings" {
+                    liveStreamingTip.invalidate(reason: .actionPerformed)
+                    showSettings()
+                }
+            }
+            TipView(rebindShortcutTip)
             if !controller.lastTranscription.isEmpty {
                 Divider()
                 LastDictationCard(text: controller.lastTranscription, meta: controller.lastTranscriptionMeta)
@@ -260,6 +279,7 @@ private struct DictationSettings: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var updater: UpdaterController
     let words: () -> Void
+    let showOnboarding: () -> Void
     let checkForUpdates: () -> Void
 
     var body: some View {
@@ -271,7 +291,7 @@ private struct DictationSettings: View {
                 }
                 Text(controller.mode == .live
                      ? "Automatic language & model selection (Cohere 2.0 Nano live)."
-                     : "Automatic language & model selection (Cohere 2.0 Nano + Parakeet Ultra).")
+                     : "Automatic language detection (Cohere 2.0 Nano, Parakeet Ultra fallback).")
                     .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if controller.mode == .live {
@@ -283,6 +303,15 @@ private struct DictationSettings: View {
             .disabled(!controller.canEditSettings)
             Divider()
             MyWordsLink(count: controller.dictionary.savedWords.count, action: words)
+            Button(action: showOnboarding) {
+                HStack {
+                    Label("Welcome guide", systemImage: "sparkles")
+                    Spacer()
+                    Image(systemName: "arrow.up.forward").font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -301,12 +330,14 @@ private struct DictationSettings: View {
 
 private struct MyWordsView: View {
     @ObservedObject var dictionary: CorrectionDictionary
+    private let autoLearnTip = AutoLearnWordsTip()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Words here are boosted during speech recognition.")
                 .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
+            TipView(autoLearnTip)
             WordInputRow(placeholder: "Add a word or phrase…", dictionary: dictionary)
             if dictionary.savedWords.isEmpty {
                 Text("No saved words yet. Highlight a word in any app and press your Remember Word shortcut, or add one above.")

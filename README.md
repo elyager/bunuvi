@@ -12,7 +12,7 @@ Click any shortcut in the menu bar panel to rebind it, or use **Reset** to resto
 
 - **After recording** (default): transcribes locally after you stop, pastes into the focused field, and restores your previous clipboard (or leaves the text on the clipboard if no field is focused).
 - **Live streaming** (Settings → Dictation): updates text in place via Accessibility (or keyboard selection/paste fallback). Either shortcut toggles start/stop; listening continues if you edit or switch apps.
-- Both modes cap recordings at 2 minutes and capture a 350 ms stop-tail to avoid clipping the final word.
+- Both modes stream audio to a temporary file on disk (up to a 1-hour cap), auto-stop Hands-Free after 60 s of silence, show an elapsed timer in the recording overlay, and capture a 350 ms stop-tail to avoid clipping the final word.
 - **My words**: saved words/phrases boost recognition during transcription. With **Auto-save when I fix pasted text** enabled, Bunuvi watches edited insertions for 2 minutes to learn recurring corrections automatically.
 - **Auto-updates**: powered by Sparkle 2 (optional beta channel in Settings).
 
@@ -54,7 +54,7 @@ Three Swift targets in [Package.swift](Package.swift):
 - `Sources/ModelLab/`: standalone model comparison app and benchmark workers.
 
 **Automatic routing:**
-- **Batch (`AutoTranscriber`)**: clips `< 45s` use Cohere 2.0 Nano; clips `≥ 45s` start with Parakeet Ultra (Core ML) and escalate to Cohere 2.0 Nano if Spanish or mixed ES/EN is detected, with automatic fallback in either direction.
+- **Batch (`AutoTranscriber`)**: uses Cohere 2.0 Nano for all clips, with Parakeet Ultra (Core ML) loaded lazily only as an automatic fallback if Cohere Nano is unavailable or fails.
 - **Live**: Cohere 2.0 Nano rolling-prefix streaming, with automatic fallback to Nemotron 3.5.
 
 `Resources/` contains app metadata, entitlements, and the icon (`swift Scripts/make-icon.swift`). Packaging and release scripts live in `Scripts/` (`make-dmg.sh`, `release.sh`).

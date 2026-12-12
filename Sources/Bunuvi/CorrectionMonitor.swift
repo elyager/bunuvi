@@ -37,17 +37,33 @@ final class CorrectionMonitor {
         }
     }
 
+    struct Configuration {
+        var pollInterval: Duration = .milliseconds(500)
+        var verifyWindow: TimeInterval = 3
+        var stabilityWindow: TimeInterval = 3
+        var clipboardWarmup: TimeInterval = 1
+        var maxWatchDuration: TimeInterval = 120
+        var pasteboard: NSPasteboard = .general
+        var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        var readDestination: (Destination) -> String? = { $0.insertedText() }
+        var now: () -> Date = Date.init
+    }
+
     private let dictionary: CorrectionDictionary
+    private let config: Configuration
     var onLearned: ((String) -> Void)?
     private var task: Task<Void, Never>?
     private var original = ""
     private var destination: Destination?
     private var verifiedInsertion = false
 
-    init(dictionary: CorrectionDictionary) { self.dictionary = dictionary }
+    init(dictionary: CorrectionDictionary, configuration: Configuration = Configuration()) {
+        self.dictionary = dictionary
+        self.config = configuration
+    }
 
     func stop() {
-        if verifiedInsertion, let text = destination?.insertedText(),
+        if verifiedInsertion, let dest = destination, let text = config.readDestination(dest),
            let learned = dictionary.learn(original: original, corrected: text, allowSingleWord: true) {
             onLearned?(learned)
         }
@@ -60,39 +76,42 @@ final class CorrectionMonitor {
         guard dictionary.learnsCorrections else { return }
         original = text
         self.destination = destination
-        let appPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        var clipboardCount = NSPasteboard.general.changeCount
+        let appPID = config.frontmostPID()
+        let pasteboard = config.pasteboard
+        var clipboardCount = pasteboard.changeCount
         var lastCandidate: String?
-        var stableSince = Date()
-        let started = Date()
+        var stableSince = config.now()
+        let started = config.now()
 
         task = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard let self else { return }
-                let elapsed = Date().timeIntervalSince(started)
-                guard self.dictionary.learnsCorrections, elapsed <= 120 else { self.stop(); return }
+                do { try await Task.sleep(for: self.config.pollInterval) } catch { return }
+                let now = self.config.now()
+                let elapsed = now.timeIntervalSince(started)
+                guard self.dictionary.learnsCorrections, elapsed <= self.config.maxWatchDuration else { self.stop(); return }
 
-                if !self.verifiedInsertion, self.destination?.insertedText() == self.original {
+                if !self.verifiedInsertion, let dest = self.destination,
+                   self.config.readDestination(dest) == self.original {
                     self.verifiedInsertion = true
                 }
-                if !self.verifiedInsertion, elapsed > 3 { self.destination = nil }
+                if !self.verifiedInsertion, elapsed > self.config.verifyWindow { self.destination = nil }
 
-                if self.verifiedInsertion, let candidate = self.destination?.insertedText() {
+                if self.verifiedInsertion, let dest = self.destination,
+                   let candidate = self.config.readDestination(dest) {
                     if lastCandidate != candidate {
                         lastCandidate = candidate
-                        stableSince = Date()
-                    } else if Date().timeIntervalSince(stableSince) >= 3,
+                        stableSince = now
+                    } else if now.timeIntervalSince(stableSince) >= self.config.stabilityWindow,
                               let learned = self.dictionary.learn(original: self.original, corrected: candidate, allowSingleWord: true) {
                         self.onLearned?(learned)
                     }
                 }
 
-                let pasteboard = NSPasteboard.general
-                if elapsed < 1 { clipboardCount = pasteboard.changeCount }
+                if elapsed < self.config.clipboardWarmup { clipboardCount = pasteboard.changeCount }
                 if pasteboard.changeCount != clipboardCount {
                     clipboardCount = pasteboard.changeCount
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == appPID,
+                    if self.config.frontmostPID() == appPID,
                        let copied = pasteboard.string(forType: .string),
                        let learned = self.dictionary.learn(original: self.original, corrected: copied) {
                         self.onLearned?(learned)

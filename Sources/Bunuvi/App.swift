@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let controller = DictationController()
     private let updater = UpdaterController()
     private let popover = NSPopover()
+    private var onboardingWindow: OnboardingWindowController?
     private var statusItem: NSStatusItem?
     private var phaseSubscription: AnyCancellable?
     private var destinationApplication: NSRunningApplication?
@@ -32,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if SelfTest.runIfRequested() { return }
         NSApp.setActivationPolicy(.accessory)
+        installEditMenu()
+        BunuviTips.configure()
 
         let host = NSHostingController(rootView: DictationPanel(
             controller: controller,
@@ -39,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onCheckForUpdates: { [weak self] in
                 self?.popover.performClose(nil)
                 self?.updater.checkForUpdates()
+            },
+            onShowOnboarding: { [weak self] in
+                self?.popover.performClose(nil)
+                self?.showOnboarding()
             }
         ))
         host.sizingOptions = .preferredContentSize
@@ -55,10 +62,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         phaseSubscription = controller.$phase.sink { [weak self] in self?.updateStatusIcon($0) }
 
         controller.start()
-        if !UserDefaults.standard.hasCompletedOnboarding
-            || !controller.microphoneGranted || !controller.accessibilityGranted {
+        if !UserDefaults.standard.hasCompletedOnboarding {
+            showOnboarding()
+        } else if !controller.microphoneGranted || !controller.accessibilityGranted {
             showPanel()
         }
+    }
+
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func showOnboarding() {
+        if onboardingWindow == nil {
+            onboardingWindow = OnboardingWindowController(controller: controller) { [weak self] in
+                UserDefaults.standard.hasCompletedOnboarding = true
+                self?.onboardingWindow = nil
+            }
+        }
+        onboardingWindow?.show()
     }
 
     @objc private func togglePanel() {
@@ -85,7 +123,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return event
             }) { clickMonitors.append(local) }
         }
-        UserDefaults.standard.hasCompletedOnboarding = true
     }
 
     func popoverDidClose(_ notification: Notification) {

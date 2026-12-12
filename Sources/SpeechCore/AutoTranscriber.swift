@@ -82,44 +82,40 @@ package enum LanguageDetector {
     }
 }
 
-/// Routes batch dictation between Cohere 2.0 Nano (< 45s or Spanish/mixed) and Parakeet Ultra (>= 45s English).
+/// Uses Cohere 2.0 Nano for batch dictation and lazily falls back to Parakeet Ultra only if Cohere Nano is unavailable or fails.
 package actor AutoTranscriber: Transcriber {
-    package static let defaultLongClipThresholdSeconds = 45.0
-
     private let nano: any Transcriber
     private let ultra: any Transcriber
-    private let longClipThresholdSeconds: Double
-    private let sampleRate: Double
     private var nanoReady = false
     private var ultraReady = false
 
     package init(
         nano: (any Transcriber)? = nil,
-        ultra: (any Transcriber)? = nil,
-        longClipThresholdSeconds: Double = defaultLongClipThresholdSeconds,
-        sampleRate: Double = AudioRecorder.sampleRate
+        ultra: (any Transcriber)? = nil
     ) {
         self.nano = nano ?? CohereTranscriber(variant: .nano)
         self.ultra = ultra ?? UltraTranscriber()
-        self.longClipThresholdSeconds = longClipThresholdSeconds
-        self.sampleRate = sampleRate
     }
 
     package func prepare() async throws {
-        if nanoReady && ultraReady { return }
-        let needNano = !nanoReady, needUltra = !ultraReady
-        async let nErr = needNano ? tryPrepare(nano, name: "Cohere 2.0 Nano") : nil
-        async let uErr = needUltra ? tryPrepare(ultra, name: "Parakeet Ultra") : nil
-        let (nanoError, ultraError) = await (nErr, uErr)
-        if needNano { nanoReady = (nanoError == nil) }
-        if needUltra { ultraReady = (ultraError == nil) }
-        if !nanoReady && !ultraReady {
-            throw nanoError ?? ultraError ?? TranscriberError.modelLoadFailed("No dictation model could be loaded.")
+        if nanoReady || ultraReady { return }
+        if let nanoError = await tryPrepare(nano, name: "Cohere 2.0 Nano") {
+            let ultraError = await tryPrepare(ultra, name: "Parakeet Ultra")
+            ultraReady = (ultraError == nil)
+            if !ultraReady {
+                throw nanoError
+            }
+        } else {
+            nanoReady = true
         }
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         try await transcribeAuto(samples).text
+    }
+
+    package func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
+        try await transcribeAuto(audio).text
     }
 
     package func updateVocabulary(_ terms: [String]) async {
@@ -128,55 +124,32 @@ package actor AutoTranscriber: Transcriber {
     }
 
     package func transcribeAuto(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        guard !samples.isEmpty else {
+        try await transcribeAuto(RecordedAudio(samples: samples))
+    }
+
+    package func transcribeAuto(_ audio: RecordedAudio) async throws -> TranscriptionOutcome {
+        guard !audio.isEmpty else {
             return TranscriptionOutcome(text: "", engine: nanoReady ? .cohereTranscribe2Nano : .parakeetUltra, detectedLanguage: .unknown)
         }
         if !nanoReady && !ultraReady { try await prepare() }
 
-        let isLong = Double(samples.count) / sampleRate >= longClipThresholdSeconds
-        return isLong ? try await transcribeLong(samples) : try await transcribeShort(samples)
-    }
-
-    private func transcribeShort(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        guard nanoReady else { return try await run(ultra, engine: .parakeetUltra, samples: samples) }
-        do {
-            return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
-        } catch {
-            Log.asr.error("AutoTranscriber: Cohere Nano failed, falling back to Parakeet Ultra: \(error.localizedDescription, privacy: .public)")
-            guard ultraReady else { throw error }
-            return try await run(ultra, engine: .parakeetUltra, samples: samples)
-        }
-    }
-
-    private func transcribeLong(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        guard ultraReady else { return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples) }
-        do {
-            let outcome = try await run(ultra, engine: .parakeetUltra, samples: samples)
-            guard (outcome.detectedLanguage == .spanish || outcome.detectedLanguage == .mixed), nanoReady else {
-                return outcome
-            }
+        if nanoReady {
             do {
-                let escalated = try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
-                if !escalated.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return TranscriptionOutcome(
-                        text: escalated.text,
-                        engine: .cohereTranscribe2Nano,
-                        detectedLanguage: escalated.detectedLanguage == .unknown ? outcome.detectedLanguage : escalated.detectedLanguage
-                    )
-                }
+                return try await run(nano, engine: .cohereTranscribe2Nano, audio: audio)
             } catch {
-                Log.asr.error("AutoTranscriber: Cohere Nano escalation failed, keeping Parakeet Ultra transcript: \(error.localizedDescription, privacy: .public)")
+                Log.asr.error("AutoTranscriber: Cohere Nano failed, falling back to Parakeet Ultra: \(error.localizedDescription, privacy: .public)")
+                if !ultraReady {
+                    ultraReady = (await tryPrepare(ultra, name: "Parakeet Ultra") == nil)
+                }
+                guard ultraReady else { throw error }
+                return try await run(ultra, engine: .parakeetUltra, audio: audio)
             }
-            return outcome
-        } catch {
-            Log.asr.error("AutoTranscriber: Parakeet Ultra failed on long clip, falling back to Cohere Nano: \(error.localizedDescription, privacy: .public)")
-            guard nanoReady else { throw error }
-            return try await run(nano, engine: .cohereTranscribe2Nano, samples: samples)
         }
+        return try await run(ultra, engine: .parakeetUltra, audio: audio)
     }
 
-    private func run(_ model: any Transcriber, engine: Engine, samples: [Float]) async throws -> TranscriptionOutcome {
-        let text = try await model.transcribe(samples, language: .auto)
+    private func run(_ model: any Transcriber, engine: Engine, audio: RecordedAudio) async throws -> TranscriptionOutcome {
+        let text = try await model.transcribe(audio, language: .auto)
         return TranscriptionOutcome(text: text, engine: engine, detectedLanguage: LanguageDetector.detect(in: text))
     }
 

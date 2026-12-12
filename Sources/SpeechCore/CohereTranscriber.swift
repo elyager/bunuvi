@@ -12,6 +12,8 @@ package actor CohereTranscriber: Transcriber {
     }
 
     package let variant: Variant
+    private let pythonURLOverride: URL?
+    private let scriptURLOverride: URL?
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
@@ -19,7 +21,11 @@ package actor CohereTranscriber: Transcriber {
     private var vocabulary: [String] = []
     private var syncedVocabulary: [String]?
 
-    package init(variant: Variant) { self.variant = variant }
+    package init(variant: Variant, pythonURL: URL? = nil, scriptURL: URL? = nil) {
+        self.variant = variant
+        self.pythonURLOverride = pythonURL
+        self.scriptURLOverride = scriptURL
+    }
     deinit { if let process, process.isRunning { process.terminate() } }
 
     package static func resolvePythonURL() -> URL? {
@@ -38,11 +44,11 @@ package actor CohereTranscriber: Transcriber {
 
     package func prepare() async throws {
         if let process, process.isRunning { return }
-        guard let python = Self.resolvePythonURL() else {
+        guard let python = pythonURLOverride ?? Self.resolvePythonURL() else {
             throw TranscriberError.modelLoadFailed(
                 "mlx-audio runtime missing. Run `make setup-mlx-audio` or set BUNUVI_MLX_AUDIO_PYTHON.")
         }
-        guard let script = Bundle.module.url(forResource: "cohere_server", withExtension: "py") else {
+        guard let script = scriptURLOverride ?? Bundle.module.url(forResource: "cohere_server", withExtension: "py") else {
             throw TranscriberError.modelLoadFailed("Cohere server resource missing. Rebuild Bunuvi.")
         }
 
@@ -96,7 +102,22 @@ package actor CohereTranscriber: Transcriber {
         defer { try? FileManager.default.removeItem(at: tempURL) }
         try samples.withUnsafeBytes { try Data($0).write(to: tempURL) }
 
-        let response = try send(["samples": tempURL.path, "language": language.rawValue])
+        return try transcribeFile(tempURL, language: language)
+    }
+
+    package func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
+        guard let process, process.isRunning else {
+            throw TranscriberError.modelLoadFailed("Cohere model not prepared")
+        }
+        guard !audio.isEmpty else { return "" }
+        if let fileURL = audio.fileURL {
+            return try transcribeFile(fileURL, language: language)
+        }
+        return try await transcribe(try audio.loadSamples(), language: language)
+    }
+
+    private func transcribeFile(_ fileURL: URL, language: DictationLanguage) throws -> String {
+        let response = try send(["samples": fileURL.path, "language": language.rawValue])
         if let error = response["error"] as? String { throw TranscriberError.inferenceFailed(error) }
         guard let text = response["text"] as? String else {
             throw TranscriberError.inferenceFailed("Missing transcript in Cohere worker response")

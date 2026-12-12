@@ -89,7 +89,7 @@ class VocabularyBiaser:
         return inserted
 
     def ensure_dtype(self, dtype):
-        if self._dtype == dtype:
+        if self._dtype is not None and self._dtype == dtype:
             return
         self._dtype = dtype
         self.root_bias = self._mx.array(self._root_np).astype(dtype)

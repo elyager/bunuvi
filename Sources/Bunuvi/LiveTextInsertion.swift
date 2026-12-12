@@ -1,9 +1,19 @@
 import AppKit
 import ApplicationServices
 
+/// Abstraction over live text insertion so DictationController can be tested without Accessibility APIs.
+@MainActor
+protocol LiveInsertionSession: AnyObject {
+    var destination: CorrectionMonitor.Destination? { get }
+    var hasSameFocus: Bool { get }
+    @discardableResult func update(_ text: String) async -> Bool
+    func cancel()
+    func waitForPendingUpdate() async
+}
+
 /// Pastes live revisions into only this dictation's range, preserving the clipboard.
 @MainActor
-final class LiveTextInsertion {
+final class LiveTextInsertion: LiveInsertionSession {
     private(set) var destination: CorrectionMonitor.Destination?
     private let applicationPID: pid_t
     private var expectedValue = ""
@@ -131,15 +141,15 @@ final class LiveTextInsertion {
     private func performKeyboardUpdate(_ text: String) async -> Bool {
         guard keyboardStillFocused() else { cancel(); return false }
         if text == insertedText { return true }
-        let shared = zip(insertedText, text).prefix { $0 == $1 }.count
-        for index in 0..<(insertedText.count - shared) {
+        let diff = Self.keyboardDiff(previous: insertedText, next: text)
+        for index in 0..<diff.deleteCount {
             guard keyboardStillFocused() else { cancel(); return false }
             TextInserter.liveKey(123, flags: .maskShift) // Shift + Left
             if index % 8 == 7 {
                 do { try await Task.sleep(for: .milliseconds(10)) } catch { cancel(); return false }
             }
         }
-        let suffix = String(text.dropFirst(shared))
+        let suffix = diff.insertSuffix
         guard keyboardStillFocused() else { cancel(); return false }
         let delivered: Bool
         if suffix.isEmpty {
@@ -164,6 +174,11 @@ final class LiveTextInsertion {
             do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
         }
         return false
+    }
+
+    nonisolated static func keyboardDiff(previous: String, next: String) -> (deleteCount: Int, insertSuffix: String) {
+        let shared = zip(previous, next).prefix { $0 == $1 }.count
+        return (previous.count - shared, String(next.dropFirst(shared)))
     }
 
     nonisolated static func verifiesDelivery(actual: String, expected: String, text: String, firstPasteAtStart: Bool) -> Bool {

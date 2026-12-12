@@ -98,4 +98,4 @@ check:
 	$(MAKE) test-benchmarks
 
 test-benchmarks:
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Benchmarks -p test_benchmark.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Benchmarks -p 'test_*.py'

@@ -24,6 +24,11 @@ final class HotkeyMonitor {
     private var suppressedKeyCodes: Set<UInt16> = []
     private var isCapturing = false
     private var capturedModifiers: Set<UInt16> = []
+    private let dispatch: (@escaping () -> Void) -> Void
+
+    init(dispatch: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+        self.dispatch = dispatch
+    }
 
     private static let modifierFlags: [UInt16: CGEventFlags] = [
         54: .maskCommand, 55: .maskCommand,
@@ -82,16 +87,24 @@ final class HotkeyMonitor {
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
             return false
         }
-        if event.getIntegerValueField(.eventSourceUserData) == TextInserter.liveEventTag { return false }
+        return handleEvent(
+            type: type,
+            keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
+            flags: event.flags,
+            userData: event.getIntegerValueField(.eventSourceUserData)
+        )
+    }
+
+    func handleEvent(type: CGEventType, keyCode: UInt16 = 0, flags: CGEventFlags = [], userData: Int64 = 0) -> Bool {
+        if userData == TextInserter.liveEventTag { return false }
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown || type == .scrollWheel {
             onUserInteraction()
             return false
         }
 
-        let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         if type == .flagsChanged, let flag = Self.modifierFlags[keyCode] {
             if pressedModifiers.contains(keyCode) { pressedModifiers.remove(keyCode) }
-            else if event.flags.contains(flag) { pressedModifiers.insert(keyCode) }
+            else if flags.contains(flag) { pressedModifiers.insert(keyCode) }
             if isCapturing { return captureModifierChange(keyCode) }
             updateHoldState()
             return false
@@ -100,8 +113,8 @@ final class HotkeyMonitor {
         guard type == .keyDown || type == .keyUp else { return false }
         if isCapturing { return captureKey(type: type, keyCode: keyCode) }
 
-        if type == .keyDown, keyCode == 9, event.flags.contains(.maskCommand) {
-            DispatchQueue.main.async { self.onPaste() }
+        if type == .keyDown, keyCode == 9, flags.contains(.maskCommand) {
+            dispatch { self.onPaste() }
         }
         if type == .keyUp {
             let wasSuppressed = suppressedKeyCodes.remove(keyCode) != nil
@@ -116,9 +129,9 @@ final class HotkeyMonitor {
         if !matched { onUserInteraction(); return false }
 
         suppressedKeyCodes.insert(keyCode)
-        if isTeach, !teachWordIsActive { teachWordIsActive = true; DispatchQueue.main.async { self.onTeachWord() } }
-        if isHandsFree, !handsFreeIsActive { handsFreeIsActive = true; DispatchQueue.main.async { self.onHandsFreeToggle() } }
-        if isHold, !holdIsActive { holdIsActive = true; DispatchQueue.main.async { self.onHoldPress() } }
+        if isTeach, !teachWordIsActive { teachWordIsActive = true; dispatch { self.onTeachWord() } }
+        if isHandsFree, !handsFreeIsActive { handsFreeIsActive = true; dispatch { self.onHandsFreeToggle() } }
+        if isHold, !holdIsActive { holdIsActive = true; dispatch { self.onHoldPress() } }
         return true
     }
 
@@ -127,7 +140,7 @@ final class HotkeyMonitor {
         if teachWordShortcut.keyCode == keyCode { teachWordIsActive = false }
         if holdShortcut.keyCode == keyCode, holdIsActive {
             holdIsActive = false
-            DispatchQueue.main.async { self.onHoldRelease() }
+            dispatch { self.onHoldRelease() }
         }
     }
 
@@ -135,14 +148,14 @@ final class HotkeyMonitor {
         guard holdShortcut.keyCode == nil else {
             if holdIsActive, !holdShortcut.modifierKeyCodes.isSubset(of: pressedModifiers) {
                 holdIsActive = false
-                DispatchQueue.main.async { self.onHoldRelease() }
+                dispatch { self.onHoldRelease() }
             }
             return
         }
         let active = holdShortcut.matches(modifiers: pressedModifiers, keyCode: nil)
         if active != holdIsActive {
             holdIsActive = active
-            DispatchQueue.main.async { active ? self.onHoldPress() : self.onHoldRelease() }
+            dispatch { active ? self.onHoldPress() : self.onHoldRelease() }
         }
     }
 
@@ -167,6 +180,6 @@ final class HotkeyMonitor {
     private func finishCapture(_ shortcut: KeyboardShortcut) {
         isCapturing = false
         capturedModifiers.removeAll()
-        DispatchQueue.main.async { self.onShortcutCaptured(shortcut) }
+        dispatch { self.onShortcutCaptured(shortcut) }
     }
 }

@@ -3,11 +3,17 @@ import Foundation
 package protocol Transcriber: AnyObject {
     func prepare() async throws
     func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String
+    func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String
     func updateVocabulary(_ terms: [String]) async
 }
 
 package extension Transcriber {
     func updateVocabulary(_ terms: [String]) async {}
+
+    func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
+        guard !audio.isEmpty else { return "" }
+        return try await transcribe(try audio.loadSamples(), language: language)
+    }
 }
 
 package enum TranscriberError: LocalizedError {
