@@ -27,6 +27,14 @@ package final class RecordedAudio: @unchecked Sendable {
         self.ownsFile = ownsFile
     }
 
+    /// Represents a live-streamed capture whose audio was consumed incrementally and not retained.
+    package init(sampleCount: Int) {
+        self.sampleCount = sampleCount
+        self.fileURL = nil
+        self.inMemorySamples = nil
+        self.ownsFile = false
+    }
+
     deinit {
         if ownsFile, let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
@@ -46,16 +54,50 @@ package final class RecordedAudio: @unchecked Sendable {
     }
 }
 
+/// Controls whether captured audio is persisted to a temp file, whether a max duration applies,
+/// and whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input.
+package struct AudioCaptureOptions: Sendable, Equatable {
+    package let persistToDisk: Bool
+    package let maxDurationSeconds: Int?
+    package let voiceIsolation: Bool
+
+    package init(
+        persistToDisk: Bool = true,
+        maxDurationSeconds: Int? = AudioRecorder.maxRecordingDurationSeconds,
+        voiceIsolation: Bool = false
+    ) {
+        self.persistToDisk = persistToDisk
+        self.maxDurationSeconds = maxDurationSeconds
+        self.voiceIsolation = voiceIsolation
+    }
+
+    package static let batch = AudioCaptureOptions(
+        persistToDisk: true,
+        maxDurationSeconds: AudioRecorder.maxRecordingDurationSeconds,
+        voiceIsolation: false
+    )
+    package static let liveStream = AudioCaptureOptions(
+        persistToDisk: false,
+        maxDurationSeconds: nil,
+        voiceIsolation: false
+    )
+}
+
 /// Allows the recording lifecycle to be tested without opening the microphone.
 package protocol DictationAudioRecording: AnyObject {
     var peak: Float { get }
     var levelPublisher: AnyPublisher<Float, Never> { get }
     func start(onSamples: (@Sendable ([Float]) -> Void)?) throws
+    func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws
     func stop() -> [Float]
     func stopRecording() -> RecordedAudio
 }
 
 package extension DictationAudioRecording {
+    func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws {
+        try start(onSamples: onSamples)
+    }
+
     func stopRecording() -> RecordedAudio {
         RecordedAudio(samples: stop())
     }
@@ -80,6 +122,8 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
     private let converterLock = NSLock()
     private let writerQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-writer", qos: .utility)
     private var sampleCount = 0
+    private var persistToDisk = true
+    private var maxSamples: Int? = Int(sampleRate) * maxRecordingDurationSeconds
     private var pendingWriteSamples: [Float] = []
     private var recordingFileURL: URL?
     private var recordingFileHandle: FileHandle?
@@ -102,17 +146,25 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
     }
 
     package func start(onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bunuvi-rec-\(UUID().uuidString).f32")
-        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
-            throw NSError(domain: "Bunuvi", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not create temporary audio file"])
-        }
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forWritingTo: tempURL)
-        } catch {
-            try? FileManager.default.removeItem(at: tempURL)
-            throw error
+        try start(options: .batch, onSamples: onSamples)
+    }
+
+    package func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
+        var newTempURL: URL?
+        var newHandle: FileHandle?
+        if options.persistToDisk {
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bunuvi-rec-\(UUID().uuidString).f32")
+            guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
+                throw NSError(domain: "Bunuvi", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not create temporary audio file"])
+            }
+            do {
+                newHandle = try FileHandle(forWritingTo: tempURL)
+                newTempURL = tempURL
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw error
+            }
         }
 
         writerQueue.sync {
@@ -120,19 +172,30 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             if let previousURL = recordingFileURL {
                 try? FileManager.default.removeItem(at: previousURL)
             }
-            recordingFileURL = tempURL
-            recordingFileHandle = handle
+            recordingFileURL = newTempURL
+            recordingFileHandle = newHandle
             writeFailed = false
         }
 
+        let resolvedMaxSamples = options.maxDurationSeconds.map { max(0, Int(Self.sampleRate) * $0) }
         lock.withLock {
             sampleCount = 0
+            persistToDisk = options.persistToDisk
+            maxSamples = resolvedMaxSamples
             pendingWriteSamples.removeAll(keepingCapacity: false)
             peak = 0
             self.onSamples = onSamples
         }
 
         let input = engine.inputNode
+        if input.isVoiceProcessingEnabled != options.voiceIsolation {
+            do {
+                try input.setVoiceProcessingEnabled(options.voiceIsolation)
+                Log.audio.info("voice isolation \(options.voiceIsolation ? "enabled" : "disabled", privacy: .public)")
+            } catch {
+                Log.audio.error("could not set voice isolation=\(options.voiceIsolation, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
         let inputFormat = input.outputFormat(forBus: 0)
         Log.audio.info("start: input format \(inputFormat.sampleRate, privacy: .public)Hz \(inputFormat.channelCount, privacy: .public)ch")
         guard inputFormat.sampleRate > 0 else {
@@ -166,21 +229,21 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         engine.stop()
 
         let flushed = flushConverter()
-        let (callback, acceptedFlush, remainingToWrite, recordedCount, recordedPeak) = lock.withLock {
-            () -> ((@Sendable ([Float]) -> Void)?, [Float], [Float], Int, Float) in
+        let (callback, acceptedFlush, remainingToWrite, recordedCount, recordedPeak, wasPersisting) = lock.withLock {
+            () -> ((@Sendable ([Float]) -> Void)?, [Float], [Float], Int, Float, Bool) in
             let cb = onSamples
             onSamples = nil
             let (accepted, _) = appendLocked(flushed, forceFlush: false)
             let remaining = pendingWriteSamples
             pendingWriteSamples.removeAll(keepingCapacity: false)
-            return (cb, accepted, remaining, sampleCount, peak)
+            return (cb, accepted, remaining, sampleCount, peak, persistToDisk)
         }
 
         if !acceptedFlush.isEmpty { callback?(acceptedFlush) }
         DispatchQueue.main.async { self.level = 0 }
 
         let (fileURL, failed): (URL?, Bool) = writerQueue.sync {
-            if !remainingToWrite.isEmpty {
+            if wasPersisting, !remainingToWrite.isEmpty {
                 writeSamplesLocked(remainingToWrite)
             }
             try? recordingFileHandle?.close()
@@ -194,6 +257,10 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
 
         Log.audio.info("stop: \(recordedCount, privacy: .public) samples (\(Double(recordedCount) / Self.sampleRate, format: .fixed(precision: 2), privacy: .public)s), peak \(recordedPeak, format: .fixed(precision: 4), privacy: .public)")
 
+        if !wasPersisting {
+            if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+            return RecordedAudio(sampleCount: recordedCount)
+        }
         if failed || fileURL == nil || recordedCount == 0 {
             if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
             return RecordedAudio(samples: [])
@@ -214,10 +281,16 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
     }
 
     private func appendLocked<S: Collection>(_ chunk: S, forceFlush: Bool) -> (accepted: [Float], toFlush: [Float]) where S.Element == Float {
-        let accepted = Array(chunk.prefix(max(0, Self.maxSamples - sampleCount)))
+        let accepted: [Float]
+        if let maxSamples {
+            accepted = Array(chunk.prefix(max(0, maxSamples - sampleCount)))
+        } else {
+            accepted = Array(chunk)
+        }
         guard !accepted.isEmpty else { return ([], []) }
         sampleCount += accepted.count
         for sample in accepted { peak = max(peak, abs(sample)) }
+        guard persistToDisk else { return (accepted, []) }
         pendingWriteSamples.append(contentsOf: accepted)
         if forceFlush || pendingWriteSamples.count >= Self.diskFlushSampleThreshold {
             let toFlush = pendingWriteSamples

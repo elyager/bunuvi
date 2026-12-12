@@ -90,6 +90,7 @@ final class DictationControllerTests: XCTestCase {
         var peak: Float = 0.2
         var starts = 0
         var stops = 0
+        var lastStartOptions: AudioCaptureOptions?
         var samplesToReturn: [Float] = []
         var stoppedSampleCount = 0
         var startError: Error?
@@ -98,8 +99,13 @@ final class DictationControllerTests: XCTestCase {
         var levelPublisher: AnyPublisher<Float, Never> { levelSubject.eraseToAnyPublisher() }
 
         func start(onSamples: (@Sendable ([Float]) -> Void)?) throws {
+            try start(options: .batch, onSamples: onSamples)
+        }
+
+        func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws {
             if let startError { throw startError }
             starts += 1
+            lastStartOptions = options
             onSamplesCallback = onSamples
         }
 
@@ -117,9 +123,16 @@ final class DictationControllerTests: XCTestCase {
         var hasSameFocus = true
         var shouldSucceed = true
         private(set) var updates: [String] = []
+        private(set) var commits: [String] = []
         private(set) var cancelled = false
 
         func update(_ text: String) async -> Bool {
+            updates.append(text)
+            return shouldSucceed
+        }
+
+        func commit(_ text: String) async -> Bool {
+            commits.append(text)
             updates.append(text)
             return shouldSucceed
         }
@@ -566,5 +579,140 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(OverlayView.formatElapsed(9), "0:09")
         XCTAssertEqual(OverlayView.formatElapsed(65), "1:05")
         XCTAssertEqual(OverlayView.formatElapsed(3600), "60:00")
+    }
+
+    func testLiveModeUsesUncappedStreamOnlyRecorderAndFreezesCommittedPrefix() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.dictationMode = .live
+        let harness = TestHarness()
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(finishOutput: "Hello world. Second part.") }
+
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let insertion = FakeLiveInsertion()
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            stopTailDuration: .zero,
+            system: bridge,
+            captureLiveInsertion: { insertion }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.holdShortcutPressed()
+        XCTAssertEqual(recorder.lastStartOptions, .liveStream)
+
+        // Commit first utterance -> freezes in insertion and advances segment boundary.
+        await controller.receiveLiveTranscription("Hello world.", commit: true)
+        XCTAssertEqual(insertion.commits, ["Hello world."])
+
+        // Next partial in same field delivers only the new tail with leading space.
+        await controller.receiveLiveTranscription("Hello world. Second part.", commit: false)
+        XCTAssertEqual(insertion.updates.last, " Second part.")
+
+        controller.holdShortcutPressed()
+        try await waitUntil { controller.phase == .idle }
+    }
+
+    func testSilenceTimeoutOptionPersistsAndOffDisablesAutoStop() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        let stub = StubTranscriber(output: "still listening")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        XCTAssertEqual(controller.silenceTimeoutOption, .oneMinute)
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.silenceTimeoutOption = .off
+        XCTAssertEqual(defaults.silenceTimeout, .off)
+
+        controller.toggleHandsFree()
+        XCTAssertEqual(controller.phase, .recording)
+        // Busy phase blocks changing silence timeout.
+        controller.silenceTimeoutOption = .thirtySeconds
+        XCTAssertEqual(controller.silenceTimeoutOption, .off)
+
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(controller.phase, .recording)
+        XCTAssertEqual(recorder.stops, 0)
+        controller.toggleHandsFree()
+    }
+
+    func testLiveModeSilenceTimeoutResetsOnTranscriptProgressAndIgnoresAmbientNoise() async throws {
+        let (defaults, _) = try makeDefaults()
+        defaults.dictationMode = .live
+        let harness = TestHarness()
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _ in FakeStreamingEngine(finishOutput: "live speech") }
+
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let insertion = FakeLiveInsertion()
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            stopTailDuration: .zero,
+            silenceTimeout: .milliseconds(120),
+            system: bridge,
+            captureLiveInsertion: { insertion }
+        )
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.holdShortcutPressed()
+        XCTAssertEqual(controller.phase, .recording)
+
+        // New live transcript words reset the inactivity timer.
+        try await Task.sleep(for: .milliseconds(60))
+        await controller.receiveLiveTranscription("still talking")
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(controller.phase, .recording)
+
+        // Loud ambient mic levels WITHOUT new transcript words do NOT reset Live inactivity timeout.
+        recorder.levelSubject.send(0.5)
+        try await waitUntil { recorder.stops == 1 && controller.phase == .idle }
+    }
+
+    func testVoiceIsolationSettingPersistsAndFlowsToRecorderOptions() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        let stub = StubTranscriber(output: "isolated speech")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: harness.bridge,
+            captureLiveInsertion: { nil }
+        )
+        XCTAssertFalse(controller.voiceIsolationEnabled)
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        controller.voiceIsolationEnabled = true
+        XCTAssertTrue(defaults.voiceIsolationEnabled)
+
+        controller.holdShortcutPressed()
+        XCTAssertEqual(recorder.lastStartOptions?.voiceIsolation, true)
+        controller.holdShortcutReleased()
     }
 }

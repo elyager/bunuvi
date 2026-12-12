@@ -73,4 +73,29 @@ final class LiveTranscriptSegmentsTests: XCTestCase {
         segments.beginSegment()
         XCTAssertEqual(segments.receive("test test alpha beta gamma"), "beta gamma")
     }
+
+    func testCommitCurrentSegmentFreezesPrefixAndAddsLeadingSpaceForNextUtterance() {
+        var segments = LiveTranscriptSegments()
+        XCTAssertEqual(segments.receive("First sentence."), "First sentence.")
+        segments.commitCurrentSegment()
+        XCTAssertEqual(segments.currentText, "")
+
+        // Next utterance in the same cursor gets a leading space separator.
+        XCTAssertEqual(segments.receive("First sentence. Second"), " Second")
+        XCTAssertEqual(segments.receive("First sentence. Second sentence."), " Second sentence.")
+
+        // Moving to a new field clears needsLeadingSpace so the new field starts clean.
+        segments.beginSegment()
+        XCTAssertEqual(segments.receive("First sentence. Second sentence. Third field"), "Third field")
+    }
+
+    func testCommonPrefixOptimizationHandlesLongTranscriptQuickly() {
+        var segments = LiveTranscriptSegments()
+        let prefix = (0..<3000).map { "word\($0)" }.joined(separator: " ")
+        _ = segments.receive(prefix)
+        segments.commitCurrentSegment()
+
+        let extended = prefix + " fresh tail words"
+        XCTAssertEqual(segments.receive(extended), " fresh tail words")
+    }
 }

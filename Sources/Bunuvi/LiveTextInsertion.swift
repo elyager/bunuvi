@@ -7,8 +7,15 @@ protocol LiveInsertionSession: AnyObject {
     var destination: CorrectionMonitor.Destination? { get }
     var hasSameFocus: Bool { get }
     @discardableResult func update(_ text: String) async -> Bool
+    @discardableResult func commit(_ text: String) async -> Bool
     func cancel()
     func waitForPendingUpdate() async
+}
+
+extension LiveInsertionSession {
+    @discardableResult func commit(_ text: String) async -> Bool {
+        await update(text)
+    }
 }
 
 /// Pastes live revisions into only this dictation's range, preserving the clipboard.
@@ -53,13 +60,22 @@ final class LiveTextInsertion: LiveInsertionSession {
 
     @discardableResult
     func update(_ text: String) async -> Bool {
+        await enqueueUpdate(text, freeze: false)
+    }
+
+    @discardableResult
+    func commit(_ text: String) async -> Bool {
+        await enqueueUpdate(text, freeze: true)
+    }
+
+    private func enqueueUpdate(_ text: String, freeze: Bool) async -> Bool {
         revision += 1
         let currentRevision = revision
         let previous = pendingUpdate
         let update = Task { @MainActor in
             _ = await previous?.value
             guard currentRevision == self.revision else { return self.isActive }
-            return await self.performUpdate(text)
+            return await self.performUpdate(text, freeze: freeze)
         }
         pendingUpdate = update
         return await update.value
@@ -74,9 +90,9 @@ final class LiveTextInsertion: LiveInsertionSession {
     func cancel() { isActive = false; revision += 1 }
     func waitForPendingUpdate() async { _ = await pendingUpdate?.value }
 
-    private func performUpdate(_ text: String) async -> Bool {
+    private func performUpdate(_ text: String, freeze: Bool) async -> Bool {
         guard isActive else { return false }
-        guard let destination else { return await performKeyboardUpdate(text) }
+        guard let destination else { return await performKeyboardUpdate(text, freeze: freeze) }
         let element = destination.element
         guard TextInserter.isEditableFocused(element, pid: applicationPID),
               element.axString(kAXValueAttribute) == expectedValue,
@@ -86,7 +102,15 @@ final class LiveTextInsertion: LiveInsertionSession {
             return false
         }
         let nextValue = destination.prefix + text + destination.suffix
-        if nextValue == expectedValue { return true }
+        if nextValue == expectedValue {
+            if freeze {
+                self.destination = CorrectionMonitor.Destination(
+                    element: element, prefix: destination.prefix + text, suffix: destination.suffix
+                )
+                replacement = expectedSelection
+            }
+            return true
+        }
         guard element.setAXSelectedRange(replacement) else { isActive = false; return false }
 
         var deliveredValue: String?
@@ -114,11 +138,20 @@ final class LiveTextInsertion: LiveInsertionSession {
                 element: element, prefix: "", suffix: (deliveredValue as NSString).substring(from: text.utf16.count)
             )
         }
-        replacement = CFRange(location: destination.prefix.utf16.count, length: text.utf16.count)
+        let activeDestination = self.destination ?? destination
+        replacement = CFRange(location: activeDestination.prefix.utf16.count, length: text.utf16.count)
         let caret = CFRange(location: replacement.location + replacement.length, length: 0)
         guard element.setAXSelectedRange(caret), await waitForSelection(caret, on: element) else {
             isActive = false
             return false
+        }
+        if freeze {
+            self.destination = CorrectionMonitor.Destination(
+                element: element,
+                prefix: activeDestination.prefix + text,
+                suffix: activeDestination.suffix
+            )
+            replacement = caret
         }
         expectedValue = deliveredValue
         expectedSelection = caret
@@ -138,9 +171,12 @@ final class LiveTextInsertion: LiveInsertionSession {
         return true
     }
 
-    private func performKeyboardUpdate(_ text: String) async -> Bool {
+    private func performKeyboardUpdate(_ text: String, freeze: Bool) async -> Bool {
         guard keyboardStillFocused() else { cancel(); return false }
-        if text == insertedText { return true }
+        if text == insertedText {
+            if freeze { insertedText = "" }
+            return true
+        }
         let diff = Self.keyboardDiff(previous: insertedText, next: text)
         for index in 0..<diff.deleteCount {
             guard keyboardStillFocused() else { cancel(); return false }
@@ -160,7 +196,7 @@ final class LiveTextInsertion: LiveInsertionSession {
             delivered = await TextInserter.pasteLiveUnverified(suffix, stillFocused: keyboardStillFocused)
         }
         guard delivered else { cancel(); return false }
-        insertedText = text
+        insertedText = freeze ? "" : text
         return true
     }
 

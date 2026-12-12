@@ -4,7 +4,8 @@ import SpeechCore
 /// Owns one prepared streaming session and starts a fresh one for each dictation.
 actor LiveStreamingTranscriber {
     private let engine: any StreamingTranscriber
-    private let relay = PartialRelay()
+    private let partialRelay = TextRelay()
+    private let commitRelay = TextRelay()
     private var prepared = false
     private var running = false
 
@@ -13,7 +14,10 @@ actor LiveStreamingTranscriber {
     func prepare() async throws {
         guard !prepared else { return }
         do {
-            try await engine.prepare(partial: { [relay] in relay.send($0) }, utterance: { _ in })
+            try await engine.prepare(
+                partial: { [partialRelay] in partialRelay.send($0) },
+                utterance: { [commitRelay] in commitRelay.send($0) }
+            )
             prepared = true
         } catch {
             await engine.cleanup()
@@ -22,10 +26,12 @@ actor LiveStreamingTranscriber {
     }
 
     func transcribe(_ audio: AsyncThrowingStream<[Float], Error>,
-                    partial: @escaping @Sendable (String) -> Void) async throws -> String {
+                    partial: @escaping @Sendable (String) -> Void,
+                    commit: (@Sendable (String) -> Void)? = nil) async throws -> String {
         guard !running else { throw TranscriberError.inferenceFailed("Live dictation is already running") }
         running = true
-        relay.set(partial)
+        partialRelay.set(partial)
+        commitRelay.set(commit)
         do {
             try await prepare()
             for try await samples in audio {
@@ -43,7 +49,8 @@ actor LiveStreamingTranscriber {
     }
 
     func cleanup() async {
-        relay.set(nil)
+        partialRelay.set(nil)
+        commitRelay.set(nil)
         await engine.cleanup()
         prepared = false
     }
@@ -53,7 +60,7 @@ actor LiveStreamingTranscriber {
         running = false
     }
 
-    private final class PartialRelay: @unchecked Sendable {
+    private final class TextRelay: @unchecked Sendable {
         private let lock = NSLock()
         private var callback: (@Sendable (String) -> Void)?
         func set(_ cb: (@Sendable (String) -> Void)?) { lock.withLock { callback = cb } }

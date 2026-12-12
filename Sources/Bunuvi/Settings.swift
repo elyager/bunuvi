@@ -7,10 +7,47 @@ enum DictationMode: String, CaseIterable, Identifiable {
     var displayName: String { self == .live ? "Live streaming" : "After recording" }
 }
 
+enum SilenceTimeoutOption: Int, CaseIterable, Identifiable {
+    case thirtySeconds = 30
+    case oneMinute = 60
+    case twoMinutes = 120
+    case fiveMinutes = 300
+    case off = 0
+
+    var id: Int { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .thirtySeconds: "30 seconds"
+        case .oneMinute: "1 minute"
+        case .twoMinutes: "2 minutes"
+        case .fiveMinutes: "5 minutes"
+        case .off: "Off"
+        }
+    }
+
+    var duration: Duration? {
+        rawValue > 0 ? .seconds(rawValue) : nil
+    }
+}
+
 extension UserDefaults {
     var dictationMode: DictationMode {
         get { DictationMode(rawValue: string(forKey: "dictationMode") ?? "") ?? .standard }
         set { set(newValue.rawValue, forKey: "dictationMode") }
+    }
+
+    var silenceTimeout: SilenceTimeoutOption {
+        get {
+            guard object(forKey: "silenceTimeoutSeconds") != nil else { return .oneMinute }
+            return SilenceTimeoutOption(rawValue: integer(forKey: "silenceTimeoutSeconds")) ?? .oneMinute
+        }
+        set { set(newValue.rawValue, forKey: "silenceTimeoutSeconds") }
+    }
+
+    var voiceIsolationEnabled: Bool {
+        get { bool(forKey: "voiceIsolationEnabled") }
+        set { set(newValue, forKey: "voiceIsolationEnabled") }
     }
 
     var holdShortcut: KeyboardShortcut {

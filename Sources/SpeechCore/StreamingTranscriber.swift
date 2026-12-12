@@ -60,58 +60,343 @@ package actor NemotronStreamingTranscriber: StreamingTranscriber {
     package func cleanup() { session = nil; partial = nil }
 }
 
-/// Rolling-prefix live streaming over Cohere Transcribe 2.0 Nano (8-bit).
+/// Windowed live streaming over Cohere Transcribe 2.0 Nano (8-bit).
+/// Commits finalized utterances on speech pauses or max-window boundaries and drops
+/// committed audio so memory and decode latency stay bounded indefinitely.
 package actor CohereStreamingTranscriber: StreamingTranscriber {
     package static let defaultChunkSeconds = 2.0
+    package static let defaultMaxWindowSeconds = 18.0
+    package static let defaultPauseCommitSeconds = 1.0
+    package static let defaultSilenceRMSThreshold: Float = 0.003
+    private static let defaultSplitSearchSeconds = 4.0
+    private static let defaultPreRollSeconds = 0.5
+    private static let vadSpeechThreshold: Float = 0.35
+    private static let vadRejectThreshold: Float = 0.20
+
     private let transcriber: any Transcriber
+    private let vad: (any VoiceActivityDetector)?
     private let language: DictationLanguage
     private let chunkSamples: Int
-    private var audio: [Float] = []
-    private var decodedSamples = 0
-    private var text = ""
+    private let maxWindowSamples: Int
+    private let pauseCommitSamples: Int
+    private let splitSearchSamples: Int
+    private let preRollSamples: Int
+    private let initialNoiseFloor: Float
+    private var noiseFloor: AdaptiveNoiseFloor
+    private var lastVadProbability: Float?
+
+    private var activeAudio: [Float] = []
+    private var decodedActiveSamples = 0
+    private var hasSpeechInActiveWindow = false
+    private var trailingSilenceSamples = 0
+    private var committedText = ""
+    private var activeHypothesis = ""
+    private var decodeTask: Task<Void, Never>?
+    private var decodeError: Error?
+    private var sessionGeneration = 0
     private var partial: (@Sendable (String) -> Void)?
     private var utterance: (@Sendable (String) -> Void)?
 
+    /// Current number of unfinalized audio samples retained in memory (bounded by maxWindowSeconds).
+    package var bufferedSampleCount: Int { activeAudio.count }
+
     package init(language: DictationLanguage = .auto,
                  chunkSeconds: Double = defaultChunkSeconds,
-                 transcriber: (any Transcriber)? = nil) {
+                 maxWindowSeconds: Double = defaultMaxWindowSeconds,
+                 pauseCommitSeconds: Double = defaultPauseCommitSeconds,
+                 silenceRMSThreshold: Float = defaultSilenceRMSThreshold,
+                 transcriber: (any Transcriber)? = nil,
+                 vad: (any VoiceActivityDetector)? = nil) {
         self.language = language
-        self.chunkSamples = max(1600, Int(chunkSeconds * AudioRecorder.sampleRate))
+        let rate = AudioRecorder.sampleRate
+        let resolvedChunk = max(1600, Int(chunkSeconds * rate))
+        self.chunkSamples = resolvedChunk
+        self.maxWindowSamples = max(resolvedChunk * 2, Int(maxWindowSeconds * rate))
+        self.pauseCommitSamples = max(1600, Int(pauseCommitSeconds * rate))
+        self.splitSearchSamples = min(Int(Self.defaultSplitSearchSeconds * rate), self.maxWindowSamples / 2)
+        self.preRollSamples = min(Int(Self.defaultPreRollSeconds * rate), resolvedChunk / 2)
+        let minRMS = min(silenceRMSThreshold, AdaptiveNoiseFloor.defaultMinSpeechRMS)
+        let initFloor = min(silenceRMSThreshold / AdaptiveNoiseFloor.defaultSNRMultiplier, AdaptiveNoiseFloor.defaultInitialFloor)
+        self.initialNoiseFloor = initFloor
+        self.noiseFloor = AdaptiveNoiseFloor(minSpeechRMS: minRMS, initialFloor: initFloor)
         self.transcriber = transcriber ?? CohereTranscriber(variant: .nano)
+        self.vad = vad
     }
 
     package func prepare(partial: @escaping @Sendable (String) -> Void,
                          utterance: @escaping @Sendable (String) -> Void) async throws {
         try await transcriber.prepare()
-        audio.removeAll(keepingCapacity: true)
-        decodedSamples = 0; text = ""
-        self.partial = partial; self.utterance = utterance
+        if let vad {
+            try? await vad.prepare()
+            await vad.reset()
+        }
+        sessionGeneration += 1
+        decodeTask?.cancel()
+        decodeTask = nil
+        activeAudio.removeAll(keepingCapacity: true)
+        decodedActiveSamples = 0
+        hasSpeechInActiveWindow = false
+        trailingSilenceSamples = 0
+        noiseFloor.reset(initialFloor: initialNoiseFloor)
+        lastVadProbability = nil
+        committedText = ""
+        activeHypothesis = ""
+        decodeError = nil
+        self.partial = partial
+        self.utterance = utterance
     }
 
     package func append(_ samples: [Float]) async throws {
+        if let error = decodeError {
+            decodeError = nil
+            throw error
+        }
         guard !samples.isEmpty else { return }
-        audio.append(contentsOf: samples)
-        if audio.count - decodedSamples >= chunkSamples { try await decodePrefix() }
+
+        let energy = Self.rms(samples)
+        if let vad, let probability = await vad.speechProbability(for: samples) {
+            lastVadProbability = probability
+        }
+        let isSpeech = classifySpeech(rms: energy, vadProbability: lastVadProbability)
+
+        activeAudio.append(contentsOf: samples)
+        if isSpeech {
+            hasSpeechInActiveWindow = true
+            trailingSilenceSamples = 0
+        } else if hasSpeechInActiveWindow {
+            trailingSilenceSamples += samples.count
+        } else if activeAudio.count > preRollSamples {
+            activeAudio.removeFirst(activeAudio.count - preRollSamples)
+        }
+
+        if decodeTask == nil, needsDecodeStep() {
+            let generation = sessionGeneration
+            decodeTask = Task { await self.runDecodeLoop(generation: generation) }
+        }
+    }
+
+    private func classifySpeech(rms: Float, vadProbability: Float?) -> Bool {
+        if let probability = vadProbability {
+            if probability >= Self.vadSpeechThreshold {
+                _ = noiseFloor.evaluate(rms: rms, isConfirmedNonSpeech: false)
+                return true
+            } else if probability < Self.vadRejectThreshold {
+                _ = noiseFloor.evaluate(rms: rms, isConfirmedNonSpeech: true)
+                return false
+            }
+        }
+        return noiseFloor.evaluate(rms: rms, isConfirmedNonSpeech: false)
     }
 
     package func finish() async throws -> String {
-        guard !audio.isEmpty else { return "" }
-        if decodedSamples < audio.count || text.isEmpty { try await decodePrefix() }
-        let finalText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !finalText.isEmpty { utterance?(finalText) }
-        return finalText
+        if let task = decodeTask {
+            await task.value
+            decodeTask = nil
+        }
+        if let error = decodeError {
+            decodeError = nil
+            throw error
+        }
+
+        if !activeAudio.isEmpty && hasSpeechInActiveWindow {
+            if decodedActiveSamples < activeAudio.count || activeHypothesis.isEmpty {
+                let hypothesis = try await transcriber.transcribe(activeAudio, language: language)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                decodedActiveSamples = activeAudio.count
+                if !hypothesis.isEmpty { activeHypothesis = hypothesis }
+            }
+            if !activeHypothesis.isEmpty {
+                commitWindowText(activeHypothesis)
+            }
+        }
+        resetActiveWindow(keepingTail: 0)
+        return committedText
     }
 
     package func cleanup() {
-        audio.removeAll(); decodedSamples = 0; text = ""; partial = nil; utterance = nil
+        sessionGeneration += 1
+        decodeTask?.cancel()
+        decodeTask = nil
+        activeAudio.removeAll()
+        decodedActiveSamples = 0
+        hasSpeechInActiveWindow = false
+        trailingSilenceSamples = 0
+        committedText = ""
+        activeHypothesis = ""
+        decodeError = nil
+        partial = nil
+        utterance = nil
     }
 
-    private func decodePrefix() async throws {
-        let count = audio.count
-        let hypothesis = try await transcriber.transcribe(audio, language: language)
+    private func needsDecodeStep() -> Bool {
+        if activeAudio.count >= maxWindowSamples { return true }
+        if hasSpeechInActiveWindow && trailingSilenceSamples >= pauseCommitSamples { return true }
+        if hasSpeechInActiveWindow && activeAudio.count - decodedActiveSamples >= chunkSamples { return true }
+        return false
+    }
+
+    private func runDecodeLoop(generation: Int) async {
+        defer {
+            if sessionGeneration == generation { decodeTask = nil }
+        }
+        while sessionGeneration == generation, !Task.isCancelled, decodeError == nil {
+            do {
+                if activeAudio.count >= maxWindowSamples {
+                    try await commitMaxWindowSplit(generation: generation)
+                } else if hasSpeechInActiveWindow && trailingSilenceSamples >= pauseCommitSamples {
+                    try await commitOnPause(generation: generation)
+                } else if hasSpeechInActiveWindow && activeAudio.count - decodedActiveSamples >= chunkSamples {
+                    try await decodeActiveTail(generation: generation)
+                } else {
+                    break
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                if sessionGeneration == generation { decodeError = error }
+                break
+            }
+        }
+    }
+
+    private func decodeActiveTail(generation: Int) async throws {
+        let snapshotCount = activeAudio.count
+        let snapshot = activeAudio
+        let hypothesis = try await transcriber.transcribe(snapshot, language: language)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        decodedSamples = count
-        if !hypothesis.isEmpty { text = hypothesis; partial?(hypothesis) }
+        guard sessionGeneration == generation, !Task.isCancelled else { return }
+        decodedActiveSamples = min(snapshotCount, activeAudio.count)
+        if !hypothesis.isEmpty {
+            activeHypothesis = hypothesis
+            partial?(combinedText())
+        }
+    }
+
+    private func commitOnPause(generation: Int) async throws {
+        let snapshotCount = activeAudio.count
+        let snapshot = activeAudio
+        let finalWindow: String
+        if decodedActiveSamples < snapshotCount || activeHypothesis.isEmpty {
+            finalWindow = try await transcriber.transcribe(snapshot, language: language)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            finalWindow = activeHypothesis
+        }
+        guard sessionGeneration == generation, !Task.isCancelled else { return }
+        if !finalWindow.isEmpty {
+            commitWindowText(finalWindow)
+        }
+        let dropCount = min(snapshotCount, activeAudio.count)
+        resetActiveWindow(droppingFirst: dropCount)
+    }
+
+    private func commitMaxWindowSplit(generation: Int) async throws {
+        let splitIndex = Self.findQuietSplitIndex(
+            in: activeAudio,
+            maxLength: maxWindowSamples,
+            searchSamples: splitSearchSamples
+        )
+        let prefixAudio = Array(activeAudio.prefix(splitIndex))
+        let prefixText = try await transcriber.transcribe(prefixAudio, language: language)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sessionGeneration == generation, !Task.isCancelled else { return }
+        if !prefixText.isEmpty {
+            commitWindowText(prefixText)
+        }
+        let dropCount = min(splitIndex, activeAudio.count)
+        resetActiveWindow(droppingFirst: dropCount)
+    }
+
+    private func commitWindowText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        committedText = committedText.isEmpty ? trimmed : "\(committedText) \(trimmed)"
+        activeHypothesis = ""
+        partial?(committedText)
+        utterance?(committedText)
+    }
+
+    private func combinedText() -> String {
+        switch (committedText.isEmpty, activeHypothesis.isEmpty) {
+        case (true, true): ""
+        case (false, true): committedText
+        case (true, false): activeHypothesis
+        case (false, false): "\(committedText) \(activeHypothesis)"
+        }
+    }
+
+    private func resetActiveWindow(droppingFirst count: Int) {
+        if count >= activeAudio.count {
+            activeAudio.removeAll(keepingCapacity: true)
+        } else if count > 0 {
+            activeAudio.removeFirst(count)
+        }
+        recomputeActiveWindowEnergy()
+    }
+
+    private func resetActiveWindow(keepingTail count: Int) {
+        if count <= 0 {
+            activeAudio.removeAll(keepingCapacity: true)
+        } else if activeAudio.count > count {
+            activeAudio.removeFirst(activeAudio.count - count)
+        }
+        recomputeActiveWindowEnergy()
+    }
+
+    private func recomputeActiveWindowEnergy() {
+        decodedActiveSamples = 0
+        activeHypothesis = ""
+        hasSpeechInActiveWindow = false
+        trailingSilenceSamples = 0
+        guard !activeAudio.isEmpty else { return }
+        let frameSize = 1600
+        let threshold = noiseFloor.threshold
+        var offset = 0
+        while offset < activeAudio.count {
+            let end = min(offset + frameSize, activeAudio.count)
+            let frame = activeAudio[offset..<end]
+            if Self.rms(frame) >= threshold {
+                hasSpeechInActiveWindow = true
+                trailingSilenceSamples = 0
+            } else if hasSpeechInActiveWindow {
+                trailingSilenceSamples += end - offset
+            }
+            offset = end
+        }
+        if !hasSpeechInActiveWindow && activeAudio.count > preRollSamples {
+            activeAudio.removeFirst(activeAudio.count - preRollSamples)
+        }
+    }
+
+    private static func rms<C: Collection>(_ samples: C) -> Float where C.Element == Float {
+        guard !samples.isEmpty else { return 0 }
+        var sum: Float = 0
+        for sample in samples { sum += sample * sample }
+        return sqrt(sum / Float(samples.count))
+    }
+
+    private static func findQuietSplitIndex(in audio: [Float], maxLength: Int, searchSamples: Int) -> Int {
+        let limit = min(audio.count, maxLength)
+        guard searchSamples > 0, limit > searchSamples else { return limit }
+        let step = min(1600, max(160, searchSamples / 4))
+        let start = max(step, limit - searchSamples)
+        guard start + step <= limit else { return limit }
+        var bestIndex = limit
+        var bestEnergy = Float.greatestFiniteMagnitude
+        var i = start
+        while i + step <= limit {
+            var sum: Float = 0
+            for j in i..<(i + step) {
+                let s = audio[j]
+                sum += s * s
+            }
+            if sum < bestEnergy {
+                bestEnergy = sum
+                bestIndex = i + step / 2
+            }
+            i += step
+        }
+        return bestIndex
     }
 }
 

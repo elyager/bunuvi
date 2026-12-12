@@ -299,6 +299,19 @@ private struct DictationSettings: View {
                         .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Picker("Auto-stop on silence", selection: $controller.silenceTimeoutOption) {
+                    ForEach(SilenceTimeoutOption.allCases) { Text($0.displayName).tag($0) }
+                }
+                Text(controller.silenceTimeoutOption == .off
+                     ? "Hands-free and live sessions keep listening until you stop them."
+                     : "Stops hands-free and live dictation after \(controller.silenceTimeoutOption.displayName) without speech.")
+                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Toggle("Voice isolation", isOn: $controller.voiceIsolationEnabled)
+                    .font(.callout)
+                Text("Reduces background noise in loud environments. May briefly lower other playing audio while recording.")
+                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(!controller.canEditSettings)
             Divider()
