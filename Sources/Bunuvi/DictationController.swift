@@ -8,10 +8,9 @@ final class DictationController: ObservableObject {
     enum Phase: Equatable { case loadingModel, idle, recording, transcribing }
 
     struct TranscriptionMetadata: Equatable {
-        let modelName: String
         let detectedLanguage: DetectedLanguage
-        var displaySummary: String {
-            detectedLanguage == .unknown ? modelName : "\(modelName) · \(detectedLanguage.shortLabel)"
+        var displaySummary: String? {
+            detectedLanguage == .unknown ? nil : detectedLanguage.shortLabel
         }
     }
 
@@ -364,10 +363,10 @@ final class DictationController: ObservableObject {
 
     private func beginRecording(mode: RecordingMode) {
         guard phase == .idle, shortcutCaptureTarget == nil else {
-            if phase == .loadingModel { overlay.flash("Model still loading…") }
+            if phase == .loadingModel { overlay.flash("Still preparing dictation…") }
             return
         }
-        guard modelReady else { overlay.flash("Open Bunuvi to retry loading the model"); return }
+        guard modelReady else { overlay.flash("Open Bunuvi to retry setup"); return }
         refreshPermissions()
         guard microphoneGranted, accessibilityGranted else {
             Log.app.error("dictation permission missing")
@@ -425,7 +424,7 @@ final class DictationController: ObservableObject {
             lastError = nil
             recordingMode = mode
             phase = .recording
-            overlay.show(phase: .recording, live: self.mode == .live, detail: self.mode == .live ? activeLiveModelName : nil)
+            overlay.show(phase: .recording, live: self.mode == .live)
             if self.mode == .standard {
                 recordingLimitTask = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(AudioRecorder.maxRecordingDurationSeconds)) } catch { return }
@@ -584,7 +583,7 @@ final class DictationController: ObservableObject {
                 guard !text.isEmpty else {
                     phase = .idle; resetLiveInsertion(); overlay.flash("No speech recognized"); return
                 }
-                let meta = TranscriptionMetadata(modelName: usedModelName, detectedLanguage: detectedLanguage)
+                let meta = TranscriptionMetadata(detectedLanguage: detectedLanguage)
                 lastTranscription = text; lastTranscriptionMeta = meta; lastError = nil
                 BunuviTips.recordDictationCompleted(mode: streamingTask != nil ? .live : .standard)
 
@@ -594,17 +593,17 @@ final class DictationController: ObservableObject {
                     let destination = liveInsertion?.destination, segmentText = liveSegments.currentText
                     liveRebindTask?.cancel(); liveRebindTask = nil; liveInsertion = nil
                     if delivered {
-                        overlay.flashCompleted(meta.displaySummary)
+                        overlay.flashCompleted("Inserted")
                         if !segmentText.isEmpty { correctionMonitor.watch(segmentText, destination: destination) }
                     } else {
                         lastError = "Some live text could not be inserted. Copy the final text from Bunuvi."
-                        overlay.flash("Final text is in Bunuvi", detail: meta.displaySummary)
+                        overlay.flash("Final text is in Bunuvi")
                     }
                     phase = .idle
                     return
                 }
                 phase = .idle
-                deliverBatchText(text, meta: meta)
+                deliverBatchText(text)
             } catch {
                 liveSessionID = nil; resetLiveInsertion()
                 Log.asr.error("transcription failed: \(error.localizedDescription, privacy: .public)")
@@ -614,21 +613,21 @@ final class DictationController: ObservableObject {
         }
     }
 
-    private func deliverBatchText(_ text: String, meta: TranscriptionMetadata) {
+    private func deliverBatchText(_ text: String) {
         let correctionDestination = system.captureCorrectionDestination()
         if system.accessibilityGranted() {
             if system.insertText(text) {
                 Log.app.info("inserting via synthetic paste")
-                overlay.flashCompleted(meta.displaySummary)
+                overlay.flashCompleted("Inserted")
             } else {
                 Log.app.info("no editable element focused — copied to clipboard instead")
-                overlay.flash("Copied — no text field focused", detail: meta.displaySummary)
+                overlay.flash("Copied — no text field focused")
             }
         } else {
             Log.app.error("accessibility not granted — copied to clipboard instead")
             system.copyToClipboard(text)
             accessibilityGranted = false
-            overlay.flash("Copied — enable Accessibility to insert text", detail: meta.displaySummary)
+            overlay.flash("Copied — enable Accessibility to insert text")
         }
         correctionMonitor.watch(text, destination: correctionDestination)
     }
@@ -663,7 +662,6 @@ final class DictationController: ObservableObject {
         if !liveTranscription.isEmpty {
             lastTranscription = liveTranscription
             lastTranscriptionMeta = TranscriptionMetadata(
-                modelName: activeLiveModelName,
                 detectedLanguage: LanguageDetector.detect(in: liveTranscription)
             )
         }

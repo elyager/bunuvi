@@ -33,12 +33,12 @@ package final class ParakeetTranscriber: Transcriber {
         )
         let vocabulary = try Dictionary(uniqueKeysWithValues: tokens.map { key, token -> (Int, String) in
             guard let index = Int(key) else {
-                throw TranscriberError.modelLoadFailed("Invalid local Parakeet vocabulary token: \(key)")
+                throw TranscriberError.modelLoadFailed("Invalid local vocabulary token: \(key)")
             }
             return (index, token)
         })
         guard !vocabulary.isEmpty else {
-            throw TranscriberError.modelLoadFailed("Empty local Parakeet vocabulary")
+            throw TranscriberError.modelLoadFailed("Empty local vocabulary")
         }
         let models = try AsrModels(
             encoder: load("Encoder.mlmodelc"),
@@ -55,7 +55,7 @@ package final class ParakeetTranscriber: Transcriber {
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-        guard let manager else { throw TranscriberError.modelLoadFailed("Parakeet not prepared") }
+        guard let manager else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         var decoderState = try TdtDecoderState()
         let hint: Language? = switch language { case .auto: nil; case .en: .english; case .es: .spanish }
         let result = try await manager.transcribe(samples, decoderState: &decoderState, language: hint)

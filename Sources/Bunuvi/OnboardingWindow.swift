@@ -232,7 +232,7 @@ private struct SetupStepView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Private, on-device dictation.")
                     .font(.system(size: 22, weight: .semibold))
-                Text("Grant two macOS permissions while Bunuvi prepares your local speech model.")
+                Text("Grant two macOS permissions while Bunuvi prepares on-device dictation.")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -271,7 +271,7 @@ private struct SetupStepView: View {
                         .foregroundStyle(Color.bunuviAccent)
                     Text(controller.modelReady
                          ? "Everything is ready—head to the next step to try it out."
-                         : "Permissions granted! You can continue while the model finishes preparing.")
+                         : "Permissions granted! You can continue while dictation finishes preparing.")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.bunuviSecondaryText)
                 }
@@ -336,7 +336,7 @@ private struct ModelStatusCard: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Local speech model")
+                Text("Speech recognition")
                     .font(.system(size: 13, weight: .semibold))
                 Text(subtitle)
                     .font(.system(size: 12))
@@ -366,7 +366,7 @@ private struct ModelStatusCard: View {
     private var subtitle: String {
         if let error = controller.lastError { return error }
         if controller.modelReady { return "Downloaded and ready for English & Spanish." }
-        return "Preparing on-device models (downloads once)…"
+        return "Preparing on-device speech recognition (downloads once)…"
     }
 }
 
@@ -513,12 +513,12 @@ private struct SandboxStepView: View {
         case .transcribing:
             "Transcribing…"
         case .loadingModel:
-            "Preparing speech model…"
+            "Preparing dictation…"
         case .idle:
             if !controller.microphoneGranted || !controller.accessibilityGranted {
                 "Enable Microphone & Accessibility in Step 1 to test shortcuts"
             } else if !controller.modelReady {
-                "Waiting for local model to finish loading"
+                "Waiting for dictation to finish preparing"
             } else if didDictateInSandbox {
                 "Nice! That worked."
             } else {

@@ -26,7 +26,7 @@ package actor UltraTranscriber: Transcriber {
                 let (tmp, response) = try await URLSession.shared.download(from: url)
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    throw TranscriberError.modelLoadFailed("Ultra download failed: \(file). Try again.")
+                    throw TranscriberError.modelLoadFailed("Download failed: \(file). Try again.")
                 }
                 try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: dest.path) {
@@ -46,7 +46,7 @@ package actor UltraTranscriber: Transcriber {
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-        guard let transcriber else { throw TranscriberError.modelLoadFailed("Ultra not prepared") }
+        guard let transcriber else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         return try await transcriber.transcribe(samples, language: language)
     }
 

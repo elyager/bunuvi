@@ -15,13 +15,13 @@ package actor QwenTranscriber: Transcriber {
     }
 
     package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
-        guard let model else { throw TranscriberError.modelLoadFailed("Qwen not prepared") }
+        guard let model else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         guard !samples.isEmpty else { return "" }
         let hint: String? = switch language { case .auto: nil; case .en: "English"; case .es: "Spanish" }
         let tokenLimit = 8192
         let output = model.generate(audio: MLXArray(samples), maxTokens: tokenLimit, language: hint, chunkDuration: 30)
         guard output.generationTokens < tokenLimit else {
-            throw TranscriberError.inferenceFailed("Qwen reached its output limit. Try a shorter recording.")
+            throw TranscriberError.inferenceFailed("Transcription reached its output limit. Try a shorter recording.")
         }
         return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

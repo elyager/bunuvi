@@ -208,9 +208,9 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.lastTranscription, "Please open Yager notes today.")
         XCTAssertEqual(harness.insertedTexts, ["Please open Yager notes today."])
         XCTAssertTrue(harness.copiedTexts.isEmpty)
-        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, Engine.cohereTranscribe2Nano.shortDisplayName)
         XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .english)
-        XCTAssertEqual(controller.lastTranscriptionMeta?.displaySummary, "Cohere 2.0 Nano · EN")
+        XCTAssertEqual(controller.lastTranscriptionMeta?.displaySummary, "EN")
+        XCTAssertNil(DictationController.TranscriptionMetadata(detectedLanguage: .unknown).displaySummary)
     }
 
     func testStandardModeDiscardsShortClipsAndSilenceWithoutCallingTranscriber() async throws {
@@ -389,8 +389,10 @@ final class DictationControllerTests: XCTestCase {
         controller.holdShortcutPressed()
         try await waitUntil { controller.phase == .idle && controller.lastTranscription == "Hello live world, this is a streaming test." }
 
-        XCTAssertEqual(controller.lastTranscriptionMeta?.modelName, "Nemotron 3.5")
+        let fallbackPrepares = await fallbackEngine.prepares
+        XCTAssertEqual(fallbackPrepares, 1)
         XCTAssertEqual(controller.lastTranscriptionMeta?.detectedLanguage, .english)
+        XCTAssertEqual(controller.lastTranscriptionMeta?.displaySummary, "EN")
         XCTAssertEqual(insertion.updates.last, "Hello live world, this is a streaming test.")
     }
 
