@@ -6,6 +6,15 @@
     <description>Updates for Bunuvi</description>
     <language>en</language>
     <item>
+      <title>Version 0.1.5</title>
+      <pubDate>Sat, 12 Dec 2026 15:43:54 GMT</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>0.1.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.5</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.5/Bunuvi-0.1.5-arm64.dmg" sparkle:edSignature="3zsEPn/eR+dCQGnSzJGac3VS7ArDdI1OkGCGVV9Ma/fBBKD6kCtMmK6TP2UxpC26tXmnnSbnSN553WFKxpCuDA==" length="12935267" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.1.4</title>
       <pubDate>Sat, 12 Dec 2026 06:33:22 GMT</pubDate>
       <sparkle:version>5</sparkle:version>
