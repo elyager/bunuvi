@@ -20,6 +20,9 @@ make release-beta RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name 
 
 # Stable release
 make release RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
+
+# Optional: override auto-collected git commit bullets with a custom notes file
+make release RELEASE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAM_ID)" RELEASE_NOTES_FILE=notes.txt
 ```
 
 3. Commit and push `appcast.xml` to `main`:

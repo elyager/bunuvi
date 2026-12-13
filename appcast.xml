@@ -11,7 +11,8 @@
       <sparkle:version>6</sparkle:version>
       <sparkle:shortVersionString>0.1.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.5</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.5</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>14-language support, language picker, and onboarding guidance</li></ul>]]></description>
       <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.5/Bunuvi-0.1.5-arm64.dmg" sparkle:edSignature="3zsEPn/eR+dCQGnSzJGac3VS7ArDdI1OkGCGVV9Ma/fBBKD6kCtMmK6TP2UxpC26tXmnnSbnSN553WFKxpCuDA==" length="12935267" type="application/octet-stream" />
     </item>
     <item>
@@ -21,7 +22,8 @@
       <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>beta</sparkle:channel>
-      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.4</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.4</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Remove user-facing speech model mentions</li></ul>]]></description>
       <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.4/Bunuvi-0.1.4-arm64.dmg" sparkle:edSignature="aMAY/dMqZcLf1jGJv98pCvHuJvTh4wQYCzBjAbldm/okUbUgphEY9czqttNLjbpioCkgkwqHds0WPo8LOvVWDw==" length="12918392" type="application/octet-stream" />
     </item>
     <item>
@@ -31,7 +33,8 @@
       <sparkle:shortVersionString>0.1.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>beta</sparkle:channel>
-      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.3</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.3</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Indefinite live streaming, adaptive VAD, and voice isolation</li><li>Add onboarding, TipKit tips, silence auto-stop, and disk streaming</li></ul>]]></description>
       <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.3/Bunuvi-0.1.3-arm64.dmg" sparkle:edSignature="5n4QYu5jF/7OvqzDQREqZJhg3jvX+515mpgb+kic+aELjOUh4nG0SmkNNaUb7eMlyMOyjlj0li6nHdKU16WoCQ==" length="12919035" type="application/octet-stream" />
     </item>
     <item>
@@ -41,7 +44,8 @@
       <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>beta</sparkle:channel>
-      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.2</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.2</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Simplify Bunuvi &amp; SpeechCore, add last dictation card &amp; model badges</li><li>Add 350ms stop-tail capture to avoid clipping final word</li><li>Add automatic model selection, Remember Word shortcut, and vocabulary boost</li><li>Add Sparkle auto-updates and live streaming engine selection</li></ul>]]></description>
       <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.2/Bunuvi-0.1.2-arm64.dmg" sparkle:edSignature="gD18vH7STUDCsoXpt+TmmeWP29OWETFqZ8Lz+c8TuSu5276SEmDXiKM9d8N/djYuVvbgpO6AhGXossEaLPTACg==" length="12811141" type="application/octet-stream" />
     </item>
     <item>
@@ -51,7 +55,8 @@
       <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>beta</sparkle:channel>
-      <sparkle:releaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.1</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.1.1</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Add Cohere Transcribe 2.0 model support</li></ul>]]></description>
       <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.1.1/Bunuvi-0.1.1-arm64.dmg" sparkle:edSignature="cpXynBFBciMflZtKb19XsOv6MG7iQxcf++C2Yy0lR7ELTi6m4M3h+aOe3ZOdZR7l84uXg0O7jIKzd6ep/SwVDQ==" length="12775723" type="application/octet-stream" />
     </item>
   </channel>
