@@ -3,10 +3,8 @@ import PackageDescription
 
 let package = Package(
     name: "Bunuvi",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS(.v14)],
     products: [
-        .library(name: "BunuviShared", targets: ["BunuviShared"]),
-        .library(name: "SpeechCore", targets: ["SpeechCore"]),
         .executable(name: "Bunuvi", targets: ["Bunuvi"]),
         .executable(name: "ModelLab", targets: ["ModelLab"]),
     ],
@@ -18,14 +16,11 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "BunuviShared"
-        ),
-        .target(
             name: "SpeechCore",
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
-                .product(name: "MLXAudioSTT", package: "mlx-audio-swift", condition: .when(platforms: [.macOS])),
-                .product(name: "MLX", package: "mlx-swift", condition: .when(platforms: [.macOS])),
+                .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
+                .product(name: "MLX", package: "mlx-swift"),
             ],
             resources: [.copy("Resources/cohere_server.py")]
         ),
@@ -33,8 +28,7 @@ let package = Package(
             name: "Bunuvi",
             dependencies: [
                 "SpeechCore",
-                "BunuviShared",
-                .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+                .product(name: "Sparkle", package: "Sparkle"),
             ]
         ),
         .executableTarget(
@@ -47,7 +41,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BunuviTests",
-            dependencies: ["Bunuvi", "SpeechCore", "BunuviShared"]
+            dependencies: ["Bunuvi", "SpeechCore"]
         ),
         .testTarget(
             name: "ModelLabTests",

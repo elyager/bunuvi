@@ -1,12 +1,10 @@
 import AVFoundation
 import Foundation
-#if os(macOS)
 import MLXAudioSTT
-#endif
 import Speech
 
 /// Shared streaming speech interface for live dictation and model comparisons.
-public protocol StreamingTranscriber: Actor {
+package protocol StreamingTranscriber: Actor {
     func prepare(partial: @escaping @Sendable (String) -> Void,
                  utterance: @escaping @Sendable (String) -> Void) async throws
     func append(_ samples: [Float]) async throws
@@ -14,12 +12,12 @@ public protocol StreamingTranscriber: Actor {
     func cleanup() async
 }
 
-public enum StreamingAudio {
-    public static let format = AVAudioFormat(
+package enum StreamingAudio {
+    package static let format = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
     )!
 
-    public static func buffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
+    package static func buffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
         guard !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0] else {
@@ -30,7 +28,7 @@ public enum StreamingAudio {
         return buffer
     }
 
-    public static func rms<C: Collection>(_ samples: C) -> Float where C.Element == Float {
+    package static func rms<C: Collection>(_ samples: C) -> Float where C.Element == Float {
         guard !samples.isEmpty else { return 0 }
         var sum: Float = 0
         for sample in samples { sum += sample * sample }
@@ -38,7 +36,6 @@ public enum StreamingAudio {
     }
 }
 
-#if os(macOS)
 package protocol NemotronStreamSession: AnyObject {
     var text: String { get }
     var isFinished: Bool { get }
@@ -247,13 +244,11 @@ package actor NemotronStreamingTranscriber: StreamingTranscriber {
 /// Windowed live streaming over Cohere Transcribe 2.0 Nano (8-bit).
 /// Commits finalized utterances on speech pauses or max-window boundaries and drops
 /// committed audio so memory and decode latency stay bounded indefinitely.
-#endif
-
-public actor CohereStreamingTranscriber: StreamingTranscriber {
-    public static let defaultChunkSeconds = 2.0
-    public static let defaultMaxWindowSeconds = 18.0
-    public static let defaultPauseCommitSeconds = 1.0
-    public static let defaultSilenceRMSThreshold: Float = 0.003
+package actor CohereStreamingTranscriber: StreamingTranscriber {
+    package static let defaultChunkSeconds = 2.0
+    package static let defaultMaxWindowSeconds = 18.0
+    package static let defaultPauseCommitSeconds = 1.0
+    package static let defaultSilenceRMSThreshold: Float = 0.003
     private static let defaultSplitSearchSeconds = 4.0
     private static let defaultPreRollSeconds = 0.5
     private static let vadSpeechThreshold: Float = 0.35
@@ -286,18 +281,6 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
     /// Current number of unfinalized audio samples retained in memory (bounded by maxWindowSeconds).
     package var bufferedSampleCount: Int { activeAudio.count }
 
-    public convenience init(language: DictationLanguage = .auto) {
-        self.init(
-            language: language,
-            chunkSeconds: Self.defaultChunkSeconds,
-            maxWindowSeconds: Self.defaultMaxWindowSeconds,
-            pauseCommitSeconds: Self.defaultPauseCommitSeconds,
-            silenceRMSThreshold: Self.defaultSilenceRMSThreshold,
-            transcriber: nil,
-            vad: nil
-        )
-    }
-
     package init(language: DictationLanguage = .auto,
                  chunkSeconds: Double = defaultChunkSeconds,
                  maxWindowSeconds: Double = defaultMaxWindowSeconds,
@@ -321,8 +304,8 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
         self.vad = vad
     }
 
-    public func prepare(partial: @escaping @Sendable (String) -> Void,
-                        utterance: @escaping @Sendable (String) -> Void) async throws {
+    package func prepare(partial: @escaping @Sendable (String) -> Void,
+                         utterance: @escaping @Sendable (String) -> Void) async throws {
         try await transcriber.prepare()
         if let vad {
             try? await vad.prepare()
@@ -344,7 +327,7 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
         self.utterance = utterance
     }
 
-    public func append(_ samples: [Float]) async throws {
+    package func append(_ samples: [Float]) async throws {
         if let error = decodeError {
             decodeError = nil
             throw error
@@ -386,7 +369,7 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
         return noiseFloor.evaluate(rms: rms, isConfirmedNonSpeech: false)
     }
 
-    public func finish() async throws -> String {
+    package func finish() async throws -> String {
         if let task = decodeTask {
             await task.value
             decodeTask = nil
@@ -411,7 +394,7 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
         return committedText
     }
 
-    public func cleanup() {
+    package func cleanup() {
         sessionGeneration += 1
         decodeTask?.cancel()
         decodeTask = nil
@@ -591,8 +574,8 @@ public actor CohereStreamingTranscriber: StreamingTranscriber {
     }
 }
 
-@available(macOS 26, iOS 26, *)
-public actor AppleStreamingTranscriber: StreamingTranscriber {
+@available(macOS 26, *)
+package actor AppleStreamingTranscriber: StreamingTranscriber {
     private let language: String
     private var analyzer: SpeechAnalyzer?
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
@@ -601,10 +584,10 @@ public actor AppleStreamingTranscriber: StreamingTranscriber {
     private var format: AVAudioFormat?
     private var reservedLocale: Locale?
 
-    public init(language: String) { self.language = language }
+    package init(language: String) { self.language = language }
 
-    public func prepare(partial: @escaping @Sendable (String) -> Void,
-                        utterance: @escaping @Sendable (String) -> Void) async throws {
+    package func prepare(partial: @escaping @Sendable (String) -> Void,
+                         utterance: @escaping @Sendable (String) -> Void) async throws {
         guard SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(
                 equivalentTo: Locale(identifier: language == "es" ? "es-MX" : "en-US")) else {
@@ -651,7 +634,7 @@ public actor AppleStreamingTranscriber: StreamingTranscriber {
         try await analyzer.start(inputSequence: input)
     }
 
-    public func append(_ samples: [Float]) throws {
+    package func append(_ samples: [Float]) throws {
         guard let continuation, let format else { throw TranscriberError.modelLoadFailed("Apple speech not prepared") }
         let input = try StreamingAudio.buffer(samples)
         let buffer: AVAudioPCMBuffer
@@ -677,14 +660,14 @@ public actor AppleStreamingTranscriber: StreamingTranscriber {
         }
     }
 
-    public func finish() async throws -> String {
+    package func finish() async throws -> String {
         guard let analyzer, let results else { throw TranscriberError.modelLoadFailed("Apple speech not prepared") }
         continuation?.finish()
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         return try await results.value
     }
 
-    public func cleanup() async {
+    package func cleanup() async {
         continuation?.finish()
         await analyzer?.cancelAndFinishNow()
         results?.cancel()

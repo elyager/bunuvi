@@ -1,17 +1,17 @@
 import Foundation
 
 /// Pinned Core ML Parakeet Ultra model used for long-clip and fallback batch dictation.
-public actor UltraTranscriber: Transcriber {
-    public static let revision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
-    public static var modelDirectory: URL {
+package actor UltraTranscriber: Transcriber {
+    package static let revision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+    package static var modelDirectory: URL {
         ModelStorage.directory.appendingPathComponent("parakeet-ultra-\(revision)", isDirectory: true)
     }
 
     private var transcriber: ParakeetTranscriber?
     private var vocabulary: [String] = []
-    public init() {}
+    package init() {}
 
-    public func prepare() async throws {
+    package func prepare() async throws {
         guard transcriber == nil else { return }
         let directory = Self.modelDirectory
         let files = ["Encoder", "Decoder", "JointDecisionv3", "Preprocessor"].flatMap { component in
@@ -45,12 +45,12 @@ public actor UltraTranscriber: Transcriber {
         }
     }
 
-    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+    package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         guard let transcriber else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         return try await transcriber.transcribe(samples, language: language)
     }
 
-    public func updateVocabulary(_ terms: [String]) async {
+    package func updateVocabulary(_ terms: [String]) async {
         vocabulary = terms
         await transcriber?.updateVocabulary(terms)
     }

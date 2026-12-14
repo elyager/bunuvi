@@ -1,15 +1,15 @@
 import Foundation
 import NaturalLanguage
 
-public enum DetectedLanguage: Sendable, Equatable {
+package enum DetectedLanguage: Sendable, Equatable {
     case single(DictationLanguage)
     case mixed(DictationLanguage, DictationLanguage)
     case unknown
 
-    public static let english: Self = .single(.en)
-    public static let spanish: Self = .single(.es)
+    package static let english: Self = .single(.en)
+    package static let spanish: Self = .single(.es)
 
-    public var shortLabel: String {
+    package var shortLabel: String {
         switch self {
         case .single(let lang): lang.shortCode
         case .mixed(let first, let second): "\(first.shortCode)/\(second.shortCode)"
@@ -17,7 +17,7 @@ public enum DetectedLanguage: Sendable, Equatable {
         }
     }
 
-    public var displayName: String {
+    package var displayName: String {
         switch self {
         case .single(let lang): lang.englishName
         case .mixed(let first, let second): "Mixed \(first.shortCode)/\(second.shortCode)"
@@ -26,18 +26,18 @@ public enum DetectedLanguage: Sendable, Equatable {
     }
 }
 
-public struct TranscriptionOutcome: Sendable, Equatable {
-    public let text: String
-    public let engine: Engine
-    public let detectedLanguage: DetectedLanguage
+package struct TranscriptionOutcome: Sendable, Equatable {
+    package let text: String
+    package let engine: Engine
+    package let detectedLanguage: DetectedLanguage
 
-    public init(text: String, engine: Engine, detectedLanguage: DetectedLanguage) {
+    package init(text: String, engine: Engine, detectedLanguage: DetectedLanguage) {
         self.text = text; self.engine = engine; self.detectedLanguage = detectedLanguage
     }
 }
 
 /// Fast (< 1 ms) on-device language detector across all 14 supported languages using NaturalLanguage.
-public enum LanguageDetector {
+package enum LanguageDetector {
     private static let supportedNLLanguages: [NLLanguage] = [
         .english, .spanish, .french, .german, .italian, .portuguese,
         .dutch, .polish, .greek, .arabic, .japanese, .korean,
@@ -64,7 +64,7 @@ public enum LanguageDetector {
         }
     }
 
-    public static func detect(in text: String) -> DetectedLanguage {
+    package static func detect(in text: String) -> DetectedLanguage {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unknown }
 
@@ -129,19 +129,19 @@ public enum LanguageDetector {
 }
 
 /// Uses Cohere 2.0 Nano for batch dictation and lazily falls back to Parakeet Ultra only if Cohere Nano is unavailable or fails.
-public actor AutoTranscriber: Transcriber {
+package actor AutoTranscriber: Transcriber {
     private let nano: any Transcriber
     private let ultra: any Transcriber
     private var nanoReady = false
     private var ultraReady = false
 
-    public var activeEngine: Engine? {
+    package var activeEngine: Engine? {
         if nanoReady { return .cohereTranscribe2Nano }
         if ultraReady { return .parakeetUltra }
         return nil
     }
 
-    public init(
+    package init(
         nano: (any Transcriber)? = nil,
         ultra: (any Transcriber)? = nil
     ) {
@@ -149,9 +149,8 @@ public actor AutoTranscriber: Transcriber {
         self.ultra = ultra ?? UltraTranscriber()
     }
 
-    public func prepare() async throws {
+    package func prepare() async throws {
         if nanoReady || ultraReady { return }
-        #if os(macOS)
         if let nanoError = await tryPrepare(nano, name: "Cohere 2.0 Nano") {
             let ultraError = await tryPrepare(ultra, name: "Parakeet Ultra")
             ultraReady = (ultraError == nil)
@@ -161,32 +160,26 @@ public actor AutoTranscriber: Transcriber {
         } else {
             nanoReady = true
         }
-        #else
-        if let ultraError = await tryPrepare(ultra, name: "Parakeet Ultra") {
-            throw ultraError
-        }
-        ultraReady = true
-        #endif
     }
 
-    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+    package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         try await transcribeAuto(samples, language: language).text
     }
 
-    public func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
+    package func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
         try await transcribeAuto(audio, language: language).text
     }
 
-    public func updateVocabulary(_ terms: [String]) async {
+    package func updateVocabulary(_ terms: [String]) async {
         await nano.updateVocabulary(terms)
         await ultra.updateVocabulary(terms)
     }
 
-    public func transcribeAuto(_ samples: [Float], language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
+    package func transcribeAuto(_ samples: [Float], language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
         try await transcribeAuto(RecordedAudio(samples: samples), language: language)
     }
 
-    public func transcribeAuto(_ audio: RecordedAudio, language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
+    package func transcribeAuto(_ audio: RecordedAudio, language: DictationLanguage = .auto) async throws -> TranscriptionOutcome {
         guard !audio.isEmpty else {
             return TranscriptionOutcome(text: "", engine: nanoReady ? .cohereTranscribe2Nano : .parakeetUltra, detectedLanguage: .unknown)
         }
