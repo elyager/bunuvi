@@ -1,20 +1,21 @@
 import Foundation
+#if os(macOS)
 import MLX
 import MLXAudioSTT
 
 /// Qwen3-ASR 1.7B (8-bit), running locally on Apple Silicon through MLX.
-package actor QwenTranscriber: Transcriber {
-    package static let modelID = "mlx-community/Qwen3-ASR-1.7B-8bit"
+public actor QwenTranscriber: Transcriber {
+    public static let modelID = "mlx-community/Qwen3-ASR-1.7B-8bit"
     private var model: Qwen3ASRModel?
-    package init() {}
+    public init() {}
 
-    package func prepare() async throws {
+    public func prepare() async throws {
         guard model == nil else { return }
         do { model = try await Qwen3ASRModel.fromPretrained(Self.modelID) }
         catch { throw TranscriberError.modelLoadFailed(error.localizedDescription) }
     }
 
-    package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         guard let model else { throw TranscriberError.modelLoadFailed("Speech recognition is not ready") }
         guard !samples.isEmpty else { return "" }
         let hint: String? = language == .auto ? nil : language.englishName
@@ -26,3 +27,17 @@ package actor QwenTranscriber: Transcriber {
         return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+#else
+public actor QwenTranscriber: Transcriber {
+    public static let modelID = "mlx-community/Qwen3-ASR-1.7B-8bit"
+    public init() {}
+
+    public func prepare() async throws {
+        throw TranscriberError.modelLoadFailed("Qwen3-ASR requires macOS")
+    }
+
+    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+        throw TranscriberError.modelLoadFailed("Qwen3-ASR requires macOS")
+    }
+}
+#endif

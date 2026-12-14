@@ -47,11 +47,20 @@ Local builds auto-select an installed `Developer ID Application` or `Apple Devel
 
 ## Architecture
 
-Three Swift targets in [Package.swift](Package.swift):
+Swift targets in [Package.swift](Package.swift) and `iOS/`:
 
-- `Sources/Bunuvi/`: menu bar UI (`DictationPanel`), dictation lifecycle (`DictationController`), global shortcuts (`HotkeyMonitor`), text insertion (`TextInserter`, `LiveTextInsertion`), vocabulary/learning (`CorrectionDictionary`, `CorrectionMonitor`), Sparkle updates (`UpdaterController`), and `Diagnostics/`.
+- `Sources/Bunuvi/`: menu bar UI (`DictationPanel`), history (`DictationHistory`), dictation lifecycle (`DictationController`), global shortcuts (`HotkeyMonitor`), text insertion (`TextInserter`, `LiveTextInsertion`), vocabulary/learning (`CorrectionDictionary`, `CorrectionMonitor`), Sparkle updates (`UpdaterController`), and `Diagnostics/`.
+- `Sources/BunuviShared/`: lightweight `Foundation`-only App Group handoff store (`DictationHandoffStore`), shared `My words` vocabulary (`SharedVocabularyStore`), and deep-link helpers shared between macOS, the iOS companion app, and the iOS custom keyboard extension.
 - `Sources/SpeechCore/`: 16 kHz mono audio capture (`AudioRecorder`), automatic batch router (`AutoTranscriber`), vocabulary rescoring (`ConfidenceVocabularyRescorer`), batch adapters (`CohereTranscriber` + bundled `cohere_server.py`, `UltraTranscriber`/`ParakeetTranscriber`, legacy `QwenTranscriber`), and streaming adapters (`CohereStreamingTranscriber`, `NemotronStreamingTranscriber`, `AppleStreamingTranscriber`).
 - `Sources/ModelLab/`: standalone model comparison app and benchmark workers.
+- `iOS/BunuviIOS.xcodeproj`: iOS 17+ companion app (`BunuviIOS`, using `SpeechCore` + `BunuviShared`) and custom keyboard extension (`BunuviKeyboard`, linking `BunuviShared` only to stay within iOS's extension memory limit).
+
+**iOS Companion & Keyboard:**
+- Build for iOS Simulator via Xcode or:
+  ```sh
+  xcodebuild -project iOS/BunuviIOS.xcodeproj -scheme BunuviIOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  ```
+- Enable under **Settings -> General -> Keyboard -> Keyboards -> Add New Keyboard -> Bunuvi**. Tapping **Dictate with Bunuvi** bounces via `bunuvi://dictate`, transcribes locally in the companion app using Parakeet Ultra / `SpeechCore`, and inserts the result via the shared `group.com.bunuvi.shared` App Group.
 
 **Automatic routing:**
 - **Batch (`AutoTranscriber`)**: uses Cohere 2.0 Nano for all clips, with Parakeet Ultra (Core ML) loaded lazily only as an automatic fallback if Cohere Nano is unavailable or fails.

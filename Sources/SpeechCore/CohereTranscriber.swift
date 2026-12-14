@@ -1,17 +1,18 @@
 import Foundation
 
+#if os(macOS)
 /// Persistent local Python mlx-audio actor for Cohere Transcribe 2.0 (8-bit and Nano).
-package actor CohereTranscriber: Transcriber {
-    package enum Variant: String, Sendable {
+public actor CohereTranscriber: Transcriber {
+    public enum Variant: String, Sendable {
         case standard = "cohereTranscribe2"
         case nano = "cohereTranscribe2Nano"
 
-        package var modelID: String {
+        public var modelID: String {
             self == .standard ? "mlx-community/cohere-transcribe-2.0-8bit" : "mlx-community/cohere-transcribe-2.0-nano-8bit"
         }
     }
 
-    package let variant: Variant
+    public let variant: Variant
     private let pythonURLOverride: URL?
     private let scriptURLOverride: URL?
     private var process: Process?
@@ -21,14 +22,14 @@ package actor CohereTranscriber: Transcriber {
     private var vocabulary: [String] = []
     private var syncedVocabulary: [String]?
 
-    package init(variant: Variant, pythonURL: URL? = nil, scriptURL: URL? = nil) {
+    public init(variant: Variant, pythonURL: URL? = nil, scriptURL: URL? = nil) {
         self.variant = variant
         self.pythonURLOverride = pythonURL
         self.scriptURLOverride = scriptURL
     }
     deinit { if let process, process.isRunning { process.terminate() } }
 
-    package static func resolvePythonURL() -> URL? {
+    public static func resolvePythonURL() -> URL? {
         if let envPath = ProcessInfo.processInfo.environment["BUNUVI_MLX_AUDIO_PYTHON"],
            FileManager.default.isExecutableFile(atPath: envPath) {
             return URL(fileURLWithPath: envPath)
@@ -42,7 +43,7 @@ package actor CohereTranscriber: Transcriber {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    package func prepare() async throws {
+    public func prepare() async throws {
         if let process, process.isRunning { return }
         guard let python = pythonURLOverride ?? Self.resolvePythonURL() else {
             throw TranscriberError.modelLoadFailed(
@@ -85,13 +86,13 @@ package actor CohereTranscriber: Transcriber {
         syncVocabularyIfNeeded()
     }
 
-    package func updateVocabulary(_ terms: [String]) async {
+    public func updateVocabulary(_ terms: [String]) async {
         guard terms != vocabulary else { return }
         vocabulary = terms
         syncVocabularyIfNeeded()
     }
 
-    package func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
         guard let process, process.isRunning else {
             throw TranscriberError.modelLoadFailed("Speech recognition is not ready")
         }
@@ -105,7 +106,7 @@ package actor CohereTranscriber: Transcriber {
         return try transcribeFile(tempURL, language: language)
     }
 
-    package func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
+    public func transcribe(_ audio: RecordedAudio, language: DictationLanguage) async throws -> String {
         guard let process, process.isRunning else {
             throw TranscriberError.modelLoadFailed("Speech recognition is not ready")
         }
@@ -169,3 +170,31 @@ package actor CohereTranscriber: Transcriber {
         stdoutBuffer = Data(); syncedVocabulary = nil
     }
 }
+#else
+public actor CohereTranscriber: Transcriber {
+    public enum Variant: String, Sendable {
+        case standard = "cohereTranscribe2"
+        case nano = "cohereTranscribe2Nano"
+
+        public var modelID: String {
+            self == .standard ? "mlx-community/cohere-transcribe-2.0-8bit" : "mlx-community/cohere-transcribe-2.0-nano-8bit"
+        }
+    }
+
+    public let variant: Variant
+
+    public init(variant: Variant, pythonURL: URL? = nil, scriptURL: URL? = nil) {
+        self.variant = variant
+    }
+
+    public static func resolvePythonURL() -> URL? { nil }
+
+    public func prepare() async throws {
+        throw TranscriberError.modelLoadFailed("Cohere local sidecar requires macOS")
+    }
+
+    public func transcribe(_ samples: [Float], language: DictationLanguage) async throws -> String {
+        throw TranscriberError.modelLoadFailed("Cohere local sidecar requires macOS")
+    }
+}
+#endif

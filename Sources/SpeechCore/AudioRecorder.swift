@@ -4,23 +4,23 @@ import Foundation
 
 /// Completed audio capture backed either by a temporary `.f32` file on disk
 /// (little-endian 16 kHz mono Float32) or by in-memory samples for tests.
-package final class RecordedAudio: @unchecked Sendable {
-    package let sampleCount: Int
-    package let fileURL: URL?
+public final class RecordedAudio: @unchecked Sendable {
+    public let sampleCount: Int
+    public let fileURL: URL?
     private let inMemorySamples: [Float]?
     private let ownsFile: Bool
 
-    package var isEmpty: Bool { sampleCount == 0 }
-    package var durationSeconds: Double { Double(sampleCount) / AudioRecorder.sampleRate }
+    public var isEmpty: Bool { sampleCount == 0 }
+    public var durationSeconds: Double { Double(sampleCount) / AudioRecorder.sampleRate }
 
-    package init(samples: [Float]) {
+    public init(samples: [Float]) {
         self.sampleCount = samples.count
         self.fileURL = nil
         self.inMemorySamples = samples
         self.ownsFile = false
     }
 
-    package init(fileURL: URL, sampleCount: Int, ownsFile: Bool = true) {
+    public init(fileURL: URL, sampleCount: Int, ownsFile: Bool = true) {
         self.sampleCount = sampleCount
         self.fileURL = fileURL
         self.inMemorySamples = nil
@@ -28,7 +28,7 @@ package final class RecordedAudio: @unchecked Sendable {
     }
 
     /// Represents a live-streamed capture whose audio was consumed incrementally and not retained.
-    package init(sampleCount: Int) {
+    public init(sampleCount: Int) {
         self.sampleCount = sampleCount
         self.fileURL = nil
         self.inMemorySamples = nil
@@ -41,7 +41,7 @@ package final class RecordedAudio: @unchecked Sendable {
         }
     }
 
-    package func loadSamples() throws -> [Float] {
+    public func loadSamples() throws -> [Float] {
         if let inMemorySamples { return inMemorySamples }
         guard let fileURL, sampleCount > 0 else { return [] }
         let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
@@ -56,12 +56,12 @@ package final class RecordedAudio: @unchecked Sendable {
 
 /// Controls whether captured audio is persisted to a temp file, whether a max duration applies,
 /// and whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input.
-package struct AudioCaptureOptions: Sendable, Equatable {
-    package let persistToDisk: Bool
-    package let maxDurationSeconds: Int?
-    package let voiceIsolation: Bool
+public struct AudioCaptureOptions: Sendable, Equatable {
+    public let persistToDisk: Bool
+    public let maxDurationSeconds: Int?
+    public let voiceIsolation: Bool
 
-    package init(
+    public init(
         persistToDisk: Bool = true,
         maxDurationSeconds: Int? = AudioRecorder.maxRecordingDurationSeconds,
         voiceIsolation: Bool = false
@@ -71,12 +71,12 @@ package struct AudioCaptureOptions: Sendable, Equatable {
         self.voiceIsolation = voiceIsolation
     }
 
-    package static let batch = AudioCaptureOptions(
+    public static let batch = AudioCaptureOptions(
         persistToDisk: true,
         maxDurationSeconds: AudioRecorder.maxRecordingDurationSeconds,
         voiceIsolation: false
     )
-    package static let liveStream = AudioCaptureOptions(
+    public static let liveStream = AudioCaptureOptions(
         persistToDisk: false,
         maxDurationSeconds: nil,
         voiceIsolation: false
@@ -84,7 +84,7 @@ package struct AudioCaptureOptions: Sendable, Equatable {
 }
 
 /// Allows the recording lifecycle to be tested without opening the microphone.
-package protocol DictationAudioRecording: AnyObject {
+public protocol DictationAudioRecording: AnyObject {
     var peak: Float { get }
     var levelPublisher: AnyPublisher<Float, Never> { get }
     func start(onSamples: (@Sendable ([Float]) -> Void)?) throws
@@ -93,7 +93,7 @@ package protocol DictationAudioRecording: AnyObject {
     func stopRecording() -> RecordedAudio
 }
 
-package extension DictationAudioRecording {
+public extension DictationAudioRecording {
     func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws {
         try start(onSamples: onSamples)
     }
@@ -104,18 +104,18 @@ package extension DictationAudioRecording {
 }
 
 /// Captures microphone audio as 16 kHz mono Float32 samples streamed to a temporary `.f32` file on disk.
-package final class AudioRecorder: ObservableObject, DictationAudioRecording {
-    package init() {}
-    @Published package var level: Float = 0
-    package var levelPublisher: AnyPublisher<Float, Never> { $level.eraseToAnyPublisher() }
+public final class AudioRecorder: ObservableObject, DictationAudioRecording {
+    public init() {}
+    @Published public var level: Float = 0
+    public var levelPublisher: AnyPublisher<Float, Never> { $level.eraseToAnyPublisher() }
 
-    package static let sampleRate = 16_000.0
-    package static let tapBufferSize: AVAudioFrameCount = 1024
-    package static let maxRecordingDurationSeconds = 3600 // 1 hour cap
+    public static let sampleRate = 16_000.0
+    public static let tapBufferSize: AVAudioFrameCount = 1024
+    public static let maxRecordingDurationSeconds = 3600 // 1 hour cap
     private static let maxSamples = Int(sampleRate) * maxRecordingDurationSeconds
     private static let diskFlushSampleThreshold = Int(sampleRate) // flush ~1 s (64 KB) chunks
 
-    package private(set) var peak: Float = 0
+    public private(set) var peak: Float = 0
 
     private let engine = AVAudioEngine()
     private let lock = NSLock()
@@ -145,11 +145,16 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         }
     }
 
-    package func start(onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
+    public func start(onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
         try start(options: .batch, onSamples: onSamples)
     }
 
-    package func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
+    public func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
+        #if os(iOS)
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
+        try audioSession.setActive(true)
+        #endif
         var newTempURL: URL?
         var newHandle: FileHandle?
         if options.persistToDisk {
@@ -215,18 +220,24 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             converterLock.withLock { converter = nil }
             lock.withLock { self.onSamples = nil }
             cleanupTempFileSync()
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
             throw error
         }
     }
 
-    package func stop() -> [Float] {
+    public func stop() -> [Float] {
         let recording = stopRecording()
         return (try? recording.loadSamples()) ?? []
     }
 
-    package func stopRecording() -> RecordedAudio {
+    public func stopRecording() -> RecordedAudio {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
 
         let flushed = flushConverter()
         let (callback, acceptedFlush, remainingToWrite, recordedCount, recordedPeak, wasPersisting) = lock.withLock {
