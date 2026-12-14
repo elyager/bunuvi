@@ -6,6 +6,16 @@
     <description><![CDATA[Updates for Bunuvi]]></description>
     <language>en</language>
     <item>
+      <title>Version 0.2.0</title>
+      <pubDate>Mon, 14 Dec 2026 18:55:36 GMT</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Indefinite live streaming with bounded rolling sessions so long dictations stay fast and accurate</li><li>Dictation history with quick re-paste from the menu bar panel</li><li>iOS companion app, custom keyboard extension, and shared handoff core</li></ul>]]></description>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.2.0/Bunuvi-0.2.0-arm64.dmg" sparkle:edSignature="Jg203+T3V1edHRiZicYIqFU5HD1mO2gLh9fhonNmPuX/8aMrfuiBnECEotNPMkYQFWiTDBvBG9ZD9khHjuyNBw==" length="12979579" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.1.6</title>
       <pubDate>Sun, 13 Dec 2026 18:35:24 GMT</pubDate>
       <sparkle:version>7</sparkle:version>
