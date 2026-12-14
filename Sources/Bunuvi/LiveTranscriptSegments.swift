@@ -44,6 +44,57 @@ struct LiveTranscriptSegments {
         let oldTail = Array(old[prefix...])
         let newTail = Array(new[prefix...])
         let localBoundary = boundary - prefix
+        if oldTail.count > maxDPTokens || newTail.count > maxDPTokens {
+            return mappedLargeDivergence(
+                boundary: boundary,
+                prefix: prefix,
+                old: old,
+                new: new
+            )
+        }
+        return prefix + alignBoundaryWithDP(oldTail: oldTail, newTail: newTail, localBoundary: localBoundary)
+    }
+
+    private static let maxDPTokens = 256
+    private static let anchorWindow = 8
+
+    private static func mappedLargeDivergence(
+        boundary: Int,
+        prefix: Int,
+        old: [String],
+        new: [String]
+    ) -> Int {
+        // First look for a trailing committed anchor phrase when a long session drifts or compacts.
+        let availableBeforeBoundary = boundary - prefix
+        if availableBeforeBoundary >= anchorWindow {
+            let anchor = old[(boundary - anchorWindow)..<boundary]
+            if new.count >= prefix + anchorWindow {
+                let searchEnd = new.count - anchorWindow
+                if searchEnd >= prefix {
+                    for start in stride(from: searchEnd, through: prefix, by: -1) {
+                        if new[start..<(start + anchorWindow)].elementsEqual(anchor) {
+                            return start + anchorWindow
+                        }
+                    }
+                }
+            }
+        }
+        // Otherwise align only a bounded window near the end of the old transcript so DP stays O(1) memory.
+        let windowOldStart = max(prefix, old.count - maxDPTokens)
+        let windowNewStart = max(prefix, new.count - maxDPTokens)
+        if boundary <= windowOldStart {
+            return min(boundary, new.count)
+        }
+        let clippedOld = Array(old[windowOldStart...])
+        let clippedNew = Array(new[windowNewStart...])
+        return windowNewStart + alignBoundaryWithDP(
+            oldTail: clippedOld,
+            newTail: clippedNew,
+            localBoundary: boundary - windowOldStart
+        )
+    }
+
+    private static func alignBoundaryWithDP(oldTail: [String], newTail: [String], localBoundary: Int) -> Int {
         var costs = Array(repeating: Array(repeating: 0, count: newTail.count + 1), count: oldTail.count + 1)
         for i in 0...oldTail.count { costs[i][0] = i }
         for j in 0...newTail.count { costs[0][j] = j }
@@ -69,6 +120,6 @@ struct LiveTranscriptSegments {
                 i -= 1
             }
         }
-        return prefix + mapped
+        return mapped
     }
 }

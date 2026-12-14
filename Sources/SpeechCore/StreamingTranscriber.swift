@@ -1,10 +1,12 @@
 import AVFoundation
 import Foundation
+#if os(macOS)
 import MLXAudioSTT
+#endif
 import Speech
 
 /// Shared streaming speech interface for live dictation and model comparisons.
-package protocol StreamingTranscriber: Actor {
+public protocol StreamingTranscriber: Actor {
     func prepare(partial: @escaping @Sendable (String) -> Void,
                  utterance: @escaping @Sendable (String) -> Void) async throws
     func append(_ samples: [Float]) async throws
@@ -12,12 +14,12 @@ package protocol StreamingTranscriber: Actor {
     func cleanup() async
 }
 
-package enum StreamingAudio {
-    package static let format = AVAudioFormat(
+public enum StreamingAudio {
+    public static let format = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false
     )!
 
-    package static func buffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
+    public static func buffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
         guard !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0] else {
@@ -27,50 +29,231 @@ package enum StreamingAudio {
         samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
         return buffer
     }
+
+    public static func rms<C: Collection>(_ samples: C) -> Float where C.Element == Float {
+        guard !samples.isEmpty else { return 0 }
+        var sum: Float = 0
+        for sample in samples { sum += sample * sample }
+        return sqrt(sum / Float(samples.count))
+    }
 }
 
+#if os(macOS)
+package protocol NemotronStreamSession: AnyObject {
+    var text: String { get }
+    var isFinished: Bool { get }
+    func step(_ samples: [Float])
+    func finish()
+}
+
+private final class LiveNemotronStreamSession: NemotronStreamSession {
+    private let wrapped: NemotronASRStreamSession
+    init(_ wrapped: NemotronASRStreamSession) { self.wrapped = wrapped }
+    var text: String { wrapped.text }
+    var isFinished: Bool { wrapped.isFinished }
+    func step(_ samples: [Float]) { _ = wrapped.step(samples) }
+    func finish() { _ = wrapped.finish() }
+}
+
+package protocol NemotronModelProviding: AnyObject {
+    func load() async throws
+    func makeSession(language: DictationLanguage) -> (any NemotronStreamSession)?
+}
+
+private final class DefaultNemotronModelProvider: NemotronModelProviding {
+    private var model: NemotronASRModel?
+
+    func load() async throws {
+        if model == nil {
+            model = try await NemotronASRModel.fromPretrained(NemotronStreamingTranscriber.modelID)
+        }
+    }
+
+    func makeSession(language: DictationLanguage) -> (any NemotronStreamSession)? {
+        model.map { LiveNemotronStreamSession($0.makeStreamSession(language: language.nemotronPromptCode)) }
+    }
+}
+
+/// Rolling-session live streaming over Nemotron 3.5 0.6B.
+/// Rotates stream sessions on speech pauses or max-window boundaries so encoder state
+/// and emitted hypotheses stay bounded during indefinite dictation.
 package actor NemotronStreamingTranscriber: StreamingTranscriber {
     package static let modelID = "mlx-community/nemotron-3.5-asr-streaming-0.6b"
+    package static let defaultPauseCommitSeconds = 1.2
+    package static let defaultMaxWindowSeconds = 45.0
+    package static let defaultPreRollSeconds = 0.5
+    package static let defaultSilenceRMSThreshold: Float = 0.003
+
     private let language: DictationLanguage
-    private var model: NemotronASRModel?
-    private var session: NemotronASRStreamSession?
+    private let maxWindowSamples: Int
+    private let pauseCommitSamples: Int
+    private let preRollSamples: Int
+    private let initialNoiseFloor: Float
+    private let makeProvider: @Sendable () -> any NemotronModelProviding
+    private var provider: (any NemotronModelProviding)?
+    private var session: (any NemotronStreamSession)?
+    private var preRollBuffer: [Float] = []
+    private var activeSamples = 0
+    private var hasSpeechInActiveWindow = false
+    private var trailingSilenceSamples = 0
+    private var noiseFloor: AdaptiveNoiseFloor
+    private var committedText = ""
     private var partial: (@Sendable (String) -> Void)?
-    package init(language: DictationLanguage = .auto) {
+    private var utterance: (@Sendable (String) -> Void)?
+
+    package init(
+        language: DictationLanguage = .auto,
+        pauseCommitSeconds: Double = defaultPauseCommitSeconds,
+        maxWindowSeconds: Double = defaultMaxWindowSeconds,
+        silenceRMSThreshold: Float = defaultSilenceRMSThreshold,
+        makeProvider: (@Sendable () -> any NemotronModelProviding)? = nil
+    ) {
         self.language = language
+        let rate = AudioRecorder.sampleRate
+        let resolvedPause = max(1600, Int(pauseCommitSeconds * rate))
+        self.pauseCommitSamples = resolvedPause
+        self.maxWindowSamples = max(resolvedPause * 2, Int(maxWindowSeconds * rate))
+        self.preRollSamples = max(0, Int(Self.defaultPreRollSeconds * rate))
+        let minRMS = min(silenceRMSThreshold, AdaptiveNoiseFloor.defaultMinSpeechRMS)
+        let initFloor = min(silenceRMSThreshold / AdaptiveNoiseFloor.defaultSNRMultiplier, AdaptiveNoiseFloor.defaultInitialFloor)
+        self.initialNoiseFloor = initFloor
+        self.noiseFloor = AdaptiveNoiseFloor(minSpeechRMS: minRMS, initialFloor: initFloor)
+        self.makeProvider = makeProvider ?? { DefaultNemotronModelProvider() }
     }
 
     package func prepare(partial: @escaping @Sendable (String) -> Void,
                          utterance: @escaping @Sendable (String) -> Void) async throws {
-        if model == nil { model = try await NemotronASRModel.fromPretrained(Self.modelID) }
-        session = model?.makeStreamSession(language: language.nemotronPromptCode)
+        let activeProvider = provider ?? makeProvider()
+        provider = activeProvider
+        try await activeProvider.load()
+        guard let freshSession = activeProvider.makeSession(language: language) else {
+            throw TranscriberError.modelLoadFailed("Live streaming session could not be created")
+        }
+        session = freshSession
+        preRollBuffer.removeAll(keepingCapacity: true)
+        activeSamples = 0
+        hasSpeechInActiveWindow = false
+        trailingSilenceSamples = 0
+        noiseFloor.reset(initialFloor: initialNoiseFloor)
+        committedText = ""
         self.partial = partial
+        self.utterance = utterance
     }
 
     package func append(_ samples: [Float]) throws {
-        guard let session, !session.isFinished else {
+        guard !samples.isEmpty else { return }
+        guard let activeSession = session, !activeSession.isFinished else {
             throw TranscriberError.inferenceFailed("Live streaming session is not active")
         }
-        session.step(samples)
-        partial?(session.text)
+
+        let isSpeech = noiseFloor.evaluate(rms: StreamingAudio.rms(samples))
+        if !hasSpeechInActiveWindow {
+            if isSpeech {
+                if !preRollBuffer.isEmpty {
+                    activeSession.step(preRollBuffer)
+                    activeSamples += preRollBuffer.count
+                    preRollBuffer.removeAll(keepingCapacity: true)
+                }
+                activeSession.step(samples)
+                activeSamples += samples.count
+                hasSpeechInActiveWindow = true
+                trailingSilenceSamples = 0
+            } else {
+                if preRollSamples > 0 {
+                    preRollBuffer.append(contentsOf: samples)
+                    if preRollBuffer.count > preRollSamples {
+                        preRollBuffer.removeFirst(preRollBuffer.count - preRollSamples)
+                    }
+                }
+                return
+            }
+        } else {
+            activeSession.step(samples)
+            activeSamples += samples.count
+            trailingSilenceSamples = isSpeech ? 0 : (trailingSilenceSamples + samples.count)
+        }
+
+        let currentCombined = combinedText(active: activeSession.text)
+        if !currentCombined.isEmpty {
+            partial?(currentCombined)
+        }
+
+        if hasSpeechInActiveWindow && (trailingSilenceSamples >= pauseCommitSamples || activeSamples >= maxWindowSamples) {
+            try rotateSession()
+        }
     }
 
     package func finish() throws -> String {
-        guard let session else { throw TranscriberError.modelLoadFailed("Live streaming is not ready") }
-        session.finish()
-        return session.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let activeSession = session else {
+            throw TranscriberError.modelLoadFailed("Live streaming is not ready")
+        }
+        if !activeSession.isFinished {
+            activeSession.finish()
+        }
+        let finalWindow = activeSession.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !finalWindow.isEmpty {
+            committedText = committedText.isEmpty ? finalWindow : "\(committedText) \(finalWindow)"
+            partial?(committedText)
+            utterance?(committedText)
+        }
+        resetWindowState()
+        return committedText
     }
 
-    package func cleanup() { session = nil; partial = nil }
+    package func cleanup() {
+        session = nil
+        resetWindowState()
+        committedText = ""
+        partial = nil
+        utterance = nil
+    }
+
+    private func rotateSession() throws {
+        guard let activeSession = session else { return }
+        if !activeSession.isFinished {
+            activeSession.finish()
+        }
+        let completedWindow = activeSession.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !completedWindow.isEmpty {
+            committedText = committedText.isEmpty ? completedWindow : "\(committedText) \(completedWindow)"
+            partial?(committedText)
+            utterance?(committedText)
+        }
+        guard let provider, let freshSession = provider.makeSession(language: language) else {
+            throw TranscriberError.inferenceFailed("Live streaming session could not rotate")
+        }
+        session = freshSession
+        resetWindowState()
+    }
+
+    private func resetWindowState() {
+        preRollBuffer.removeAll(keepingCapacity: true)
+        activeSamples = 0
+        hasSpeechInActiveWindow = false
+        trailingSilenceSamples = 0
+    }
+
+    private func combinedText(active raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch (committedText.isEmpty, trimmed.isEmpty) {
+        case (true, true): return ""
+        case (false, true): return committedText
+        case (true, false): return trimmed
+        case (false, false): return "\(committedText) \(trimmed)"
+        }
+    }
 }
 
 /// Windowed live streaming over Cohere Transcribe 2.0 Nano (8-bit).
 /// Commits finalized utterances on speech pauses or max-window boundaries and drops
 /// committed audio so memory and decode latency stay bounded indefinitely.
-package actor CohereStreamingTranscriber: StreamingTranscriber {
-    package static let defaultChunkSeconds = 2.0
-    package static let defaultMaxWindowSeconds = 18.0
-    package static let defaultPauseCommitSeconds = 1.0
-    package static let defaultSilenceRMSThreshold: Float = 0.003
+#endif
+
+public actor CohereStreamingTranscriber: StreamingTranscriber {
+    public static let defaultChunkSeconds = 2.0
+    public static let defaultMaxWindowSeconds = 18.0
+    public static let defaultPauseCommitSeconds = 1.0
+    public static let defaultSilenceRMSThreshold: Float = 0.003
     private static let defaultSplitSearchSeconds = 4.0
     private static let defaultPreRollSeconds = 0.5
     private static let vadSpeechThreshold: Float = 0.35
@@ -103,6 +286,18 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
     /// Current number of unfinalized audio samples retained in memory (bounded by maxWindowSeconds).
     package var bufferedSampleCount: Int { activeAudio.count }
 
+    public convenience init(language: DictationLanguage = .auto) {
+        self.init(
+            language: language,
+            chunkSeconds: Self.defaultChunkSeconds,
+            maxWindowSeconds: Self.defaultMaxWindowSeconds,
+            pauseCommitSeconds: Self.defaultPauseCommitSeconds,
+            silenceRMSThreshold: Self.defaultSilenceRMSThreshold,
+            transcriber: nil,
+            vad: nil
+        )
+    }
+
     package init(language: DictationLanguage = .auto,
                  chunkSeconds: Double = defaultChunkSeconds,
                  maxWindowSeconds: Double = defaultMaxWindowSeconds,
@@ -126,8 +321,8 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         self.vad = vad
     }
 
-    package func prepare(partial: @escaping @Sendable (String) -> Void,
-                         utterance: @escaping @Sendable (String) -> Void) async throws {
+    public func prepare(partial: @escaping @Sendable (String) -> Void,
+                        utterance: @escaping @Sendable (String) -> Void) async throws {
         try await transcriber.prepare()
         if let vad {
             try? await vad.prepare()
@@ -149,14 +344,14 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         self.utterance = utterance
     }
 
-    package func append(_ samples: [Float]) async throws {
+    public func append(_ samples: [Float]) async throws {
         if let error = decodeError {
             decodeError = nil
             throw error
         }
         guard !samples.isEmpty else { return }
 
-        let energy = Self.rms(samples)
+        let energy = StreamingAudio.rms(samples)
         if let vad, let probability = await vad.speechProbability(for: samples) {
             lastVadProbability = probability
         }
@@ -191,7 +386,7 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         return noiseFloor.evaluate(rms: rms, isConfirmedNonSpeech: false)
     }
 
-    package func finish() async throws -> String {
+    public func finish() async throws -> String {
         if let task = decodeTask {
             await task.value
             decodeTask = nil
@@ -216,7 +411,7 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         return committedText
     }
 
-    package func cleanup() {
+    public func cleanup() {
         sessionGeneration += 1
         decodeTask?.cancel()
         decodeTask = nil
@@ -358,7 +553,7 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         while offset < activeAudio.count {
             let end = min(offset + frameSize, activeAudio.count)
             let frame = activeAudio[offset..<end]
-            if Self.rms(frame) >= threshold {
+            if StreamingAudio.rms(frame) >= threshold {
                 hasSpeechInActiveWindow = true
                 trailingSilenceSamples = 0
             } else if hasSpeechInActiveWindow {
@@ -369,13 +564,6 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
         if !hasSpeechInActiveWindow && activeAudio.count > preRollSamples {
             activeAudio.removeFirst(activeAudio.count - preRollSamples)
         }
-    }
-
-    private static func rms<C: Collection>(_ samples: C) -> Float where C.Element == Float {
-        guard !samples.isEmpty else { return 0 }
-        var sum: Float = 0
-        for sample in samples { sum += sample * sample }
-        return sqrt(sum / Float(samples.count))
     }
 
     private static func findQuietSplitIndex(in audio: [Float], maxLength: Int, searchSamples: Int) -> Int {
@@ -403,8 +591,8 @@ package actor CohereStreamingTranscriber: StreamingTranscriber {
     }
 }
 
-@available(macOS 26, *)
-package actor AppleStreamingTranscriber: StreamingTranscriber {
+@available(macOS 26, iOS 26, *)
+public actor AppleStreamingTranscriber: StreamingTranscriber {
     private let language: String
     private var analyzer: SpeechAnalyzer?
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
@@ -413,10 +601,10 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
     private var format: AVAudioFormat?
     private var reservedLocale: Locale?
 
-    package init(language: String) { self.language = language }
+    public init(language: String) { self.language = language }
 
-    package func prepare(partial: @escaping @Sendable (String) -> Void,
-                         utterance: @escaping @Sendable (String) -> Void) async throws {
+    public func prepare(partial: @escaping @Sendable (String) -> Void,
+                        utterance: @escaping @Sendable (String) -> Void) async throws {
         guard SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(
                 equivalentTo: Locale(identifier: language == "es" ? "es-MX" : "en-US")) else {
@@ -463,7 +651,7 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
         try await analyzer.start(inputSequence: input)
     }
 
-    package func append(_ samples: [Float]) throws {
+    public func append(_ samples: [Float]) throws {
         guard let continuation, let format else { throw TranscriberError.modelLoadFailed("Apple speech not prepared") }
         let input = try StreamingAudio.buffer(samples)
         let buffer: AVAudioPCMBuffer
@@ -489,14 +677,14 @@ package actor AppleStreamingTranscriber: StreamingTranscriber {
         }
     }
 
-    package func finish() async throws -> String {
+    public func finish() async throws -> String {
         guard let analyzer, let results else { throw TranscriberError.modelLoadFailed("Apple speech not prepared") }
         continuation?.finish()
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         return try await results.value
     }
 
-    package func cleanup() async {
+    public func cleanup() async {
         continuation?.finish()
         await analyzer?.cancelAndFinishNow()
         results?.cancel()
