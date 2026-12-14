@@ -12,7 +12,7 @@ Click any shortcut in the menu bar panel to rebind it, or use **Reset** to resto
 
 - **After recording** (default): transcribes locally after you stop, pastes into the focused field, and restores your previous clipboard (or leaves the text on the clipboard if no field is focused).
 - **Live streaming** (Settings → Dictation): updates text in place via Accessibility (or keyboard selection/paste fallback). Either shortcut toggles start/stop; listening continues if you edit or switch apps.
-- Both modes stream audio to a temporary file on disk (up to a 1-hour cap), auto-stop Hands-Free after 60 s of silence, show an elapsed timer in the recording overlay, and capture a 350 ms stop-tail to avoid clipping the final word.
+- **After recording** streams audio to a temporary file on disk (up to a 1-hour cap); **Live streaming** runs indefinitely with bounded rolling audio windows in memory and no temp-file cap. Both Hands-Free and Live streaming support configurable silence auto-stop (`30 s`, `1 min` default, `2 min`, `5 min`, or `Off`), show an elapsed timer in the recording overlay, and capture a 350 ms stop-tail to avoid clipping the final word.
 - **My words**: saved words/phrases boost recognition during transcription. With **Auto-save when I fix pasted text** enabled, Bunuvi watches edited insertions for 2 minutes to learn recurring corrections automatically.
 - **Auto-updates**: powered by Sparkle 2 (optional beta channel in Settings).
 
