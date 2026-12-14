@@ -1,15 +1,15 @@
 import Foundation
 
-public enum Engine: String, CaseIterable, Identifiable {
+package enum Engine: String, CaseIterable, Identifiable {
     case cohereTranscribe2
     case cohereTranscribe2Nano
     case parakeetUltra
     case qwen
 
-    public var id: String { rawValue }
-    public var isLegacy: Bool { self == .parakeetUltra || self == .qwen }
+    package var id: String { rawValue }
+    package var isLegacy: Bool { self == .parakeetUltra || self == .qwen }
 
-    public var displayName: String {
+    package var displayName: String {
         switch self {
         case .cohereTranscribe2: "Cohere 2.0 (8-bit)"
         case .cohereTranscribe2Nano: "Cohere 2.0 Nano (8-bit)"
@@ -18,7 +18,7 @@ public enum Engine: String, CaseIterable, Identifiable {
         }
     }
 
-    public var shortDisplayName: String {
+    package var shortDisplayName: String {
         switch self {
         case .cohereTranscribe2: "Cohere 2.0"
         case .cohereTranscribe2Nano: "Cohere 2.0 Nano"
@@ -28,20 +28,20 @@ public enum Engine: String, CaseIterable, Identifiable {
     }
 }
 
-public enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
+package enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
     case auto
     case en, es, fr, de, it, pt, nl, pl, el
     case ar, ja, ko, vi, zh
 
-    public static let supportedLanguages: [DictationLanguage] = allCases.filter { $0 != .auto }
+    package static let supportedLanguages: [DictationLanguage] = allCases.filter { $0 != .auto }
 
-    public var id: String { rawValue }
+    package var id: String { rawValue }
 
-    public var shortCode: String {
+    package var shortCode: String {
         self == .auto ? "Auto" : rawValue.uppercased()
     }
 
-    public var englishName: String {
+    package var englishName: String {
         switch self {
         case .auto: "Auto-detect"
         case .en: "English"
@@ -61,7 +61,7 @@ public enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public var displayName: String {
+    package var displayName: String {
         switch self {
         case .auto: "Auto-detect"
         case .en: "English"
@@ -82,7 +82,7 @@ public enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Parakeet Ultra (v3) covers 25 European languages including these 9 of Cohere's 14.
-    public var supportedByParakeetFallback: Bool {
+    package var supportedByParakeetFallback: Bool {
         switch self {
         case .ar, .ja, .ko, .vi, .zh: false
         default: true
@@ -90,7 +90,7 @@ public enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Nemotron 3.5's prompt dictionary uses locale keys for ja/zh/vi and 2-letter codes for the rest.
-    public var nemotronPromptCode: String {
+    package var nemotronPromptCode: String {
         switch self {
         case .ja: "ja-JP"
         case .zh: "zh-CN"
