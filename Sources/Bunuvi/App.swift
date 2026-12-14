@@ -46,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onShowOnboarding: { [weak self] in
                 self?.popover.performClose(nil)
                 self?.showOnboarding()
+            },
+            onReinsertHistory: { [weak self] text in
+                self?.reinsertFromPanel(text)
             }
         ))
         host.sizingOptions = .preferredContentSize
@@ -66,6 +69,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             showOnboarding()
         } else if !controller.microphoneGranted || !controller.accessibilityGranted {
             showPanel()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.clearHistoryIfConfiguredOnQuit()
+    }
+
+    private func reinsertFromPanel(_ text: String) {
+        let targetApp = destinationApplication
+        popover.performClose(nil)
+        targetApp?.activate(options: [])
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            self?.controller.reinsertTextFromHistory(text)
         }
     }
 

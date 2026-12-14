@@ -8,6 +8,7 @@ struct DictationPanel: View {
     @ObservedObject var updater: UpdaterController
     var onCheckForUpdates: () -> Void = {}
     var onShowOnboarding: () -> Void = {}
+    var onReinsertHistory: (String) -> Void = { _ in }
     @State private var page: PanelPage = .home
 
     var body: some View {
@@ -30,7 +31,8 @@ struct DictationPanel: View {
                 DictationHome(
                     controller: controller,
                     showWords: { controller.cancelShortcutCapture(); page = .words },
-                    showSettings: { controller.cancelShortcutCapture(); page = .settings }
+                    showSettings: { controller.cancelShortcutCapture(); page = .settings },
+                    onReinsertHistory: onReinsertHistory
                 )
                 .onDisappear { controller.cancelShortcutCapture() }
             case .settings:
@@ -143,15 +145,22 @@ private struct DictationHome: View {
     @ObservedObject var dictionary: CorrectionDictionary
     let showWords: () -> Void
     let showSettings: () -> Void
+    let onReinsertHistory: (String) -> Void
 
     private let liveStreamingTip = LiveStreamingTip()
     private let rebindShortcutTip = RebindShortcutTip()
 
-    init(controller: DictationController, showWords: @escaping () -> Void, showSettings: @escaping () -> Void) {
+    init(
+        controller: DictationController,
+        showWords: @escaping () -> Void,
+        showSettings: @escaping () -> Void,
+        onReinsertHistory: @escaping (String) -> Void
+    ) {
         self.controller = controller
         self.dictionary = controller.dictionary
         self.showWords = showWords
         self.showSettings = showSettings
+        self.onReinsertHistory = onReinsertHistory
     }
 
     var body: some View {
@@ -194,9 +203,14 @@ private struct DictationHome: View {
                 }
             }
             TipView(rebindShortcutTip)
-            if !controller.lastTranscription.isEmpty {
+            if !displayedHistoryEntries.isEmpty {
                 Divider()
-                LastDictationCard(text: controller.lastTranscription, meta: controller.lastTranscriptionMeta)
+                RecentDictationsSection(
+                    entries: displayedHistoryEntries,
+                    onCopy: { controller.copyHistoryEntry($0) },
+                    onReinsert: { onReinsertHistory($0.text) },
+                    onClear: { controller.clearDictationHistory() }
+                )
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -206,6 +220,14 @@ private struct DictationHome: View {
                     .padding(.vertical, 2)
             }
         }
+    }
+
+    private var displayedHistoryEntries: [DictationHistoryEntry] {
+        if !controller.dictationHistory.isEmpty {
+            return controller.dictationHistory
+        }
+        guard !controller.lastTranscription.isEmpty else { return [] }
+        return [DictationHistoryEntry(text: controller.lastTranscription, languageLabel: controller.lastTranscriptionMeta?.displaySummary)]
     }
 
     private func shortcutRow(_ title: String, detail: String, shortcut: KeyboardShortcut,
@@ -232,46 +254,137 @@ private struct DictationHome: View {
     }
 }
 
-private struct LastDictationCard: View {
-    let text: String
-    let meta: DictationController.TranscriptionMetadata?
-    @State private var copied = false
+private struct RecentDictationsSection: View {
+    let entries: [DictationHistoryEntry]
+    let onCopy: (DictationHistoryEntry) -> Void
+    let onReinsert: (DictationHistoryEntry) -> Void
+    let onClear: () -> Void
+
+    private var visibleEntries: [DictationHistoryEntry] {
+        Array(entries.prefix(DictationHistoryStore.defaultVisibleCount))
+    }
+
+    private var overflowEntries: [DictationHistoryEntry] {
+        Array(entries.dropFirst(DictationHistoryStore.defaultVisibleCount))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Last dictation").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.bunuviSecondaryText)
-                if let summary = meta?.displaySummary {
-                    Text(summary)
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.bunuviAccent).lineLimit(1)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.bunuviSurface, in: Capsule())
-                        .accessibilityIdentifier("last-transcription-language")
-                }
-                Spacer(minLength: 4)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(copied ? Color.bunuviAccent : Color.bunuviSecondaryText)
-                        .frame(width: 22, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copied ? "Copied last dictation" : "Copy last dictation")
-                .help(copied ? "Copied" : "Copy last dictation")
+                Text(entries.count > 1 ? "Recent dictations (\(entries.count))" : "Last dictation")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                Spacer()
+                Button("Clear", action: onClear)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.bunuviSecondaryText)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear dictation history")
             }
-            Text(text)
-                .font(.system(size: 12)).foregroundStyle(Color.bunuviText).lineLimit(3)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("last-transcription-text")
+
+            VStack(spacing: 6) {
+                ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
+                    HistoryEntryRow(
+                        entry: entry,
+                        isLatest: index == 0,
+                        onCopy: { onCopy(entry) },
+                        onReinsert: { onReinsert(entry) }
+                    )
+                }
+            }
+
+            if !overflowEntries.isEmpty {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(overflowEntries) { entry in
+                            HistoryEntryRow(
+                                entry: entry,
+                                isLatest: false,
+                                onCopy: { onCopy(entry) },
+                                onReinsert: { onReinsert(entry) }
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 132)
+            }
         }
-        .padding(12)
-        .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct HistoryEntryRow: View {
+    let entry: DictationHistoryEntry
+    let isLatest: Bool
+    let onCopy: () -> Void
+    let onReinsert: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button(action: onReinsert) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if isLatest || entry.languageLabel != nil {
+                        HStack(spacing: 6) {
+                            if let summary = entry.languageLabel {
+                                Text(summary)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(Color.bunuviAccent)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.bunuviSurface, in: Capsule())
+                                    .modifier(OptionalAccessibilityID(id: isLatest ? "last-transcription-language" : nil))
+                            }
+                            if isLatest {
+                                Text("Click to re-insert")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Color.bunuviSecondaryText)
+                            }
+                        }
+                    }
+                    Text(entry.text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.bunuviText)
+                        .lineLimit(isLatest ? 3 : 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(OptionalAccessibilityID(id: isLatest ? "last-transcription-text" : nil))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to re-insert at cursor")
+            .accessibilityLabel("Re-insert dictation: \(entry.text)")
+
+            Button {
+                onCopy()
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(copied ? Color.bunuviAccent : Color.bunuviSecondaryText)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(copied ? "Copied dictation" : "Copy dictation")
+            .help(copied ? "Copied" : "Copy dictation")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, isLatest ? 10 : 7)
+        .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct OptionalAccessibilityID: ViewModifier {
+    let id: String?
+
+    func body(content: Content) -> some View {
+        if let id {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
+        }
     }
 }
 
@@ -339,6 +452,28 @@ private struct DictationSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(!controller.canEditSettings)
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("Dictation history", selection: $controller.historyLimit) {
+                    ForEach(DictationHistoryLimit.allCases) { Text($0.displayName).tag($0) }
+                }
+                .disabled(!controller.canEditSettings)
+                Toggle("Clear history on quit", isOn: $controller.clearHistoryOnQuit)
+                    .font(.callout)
+                    .disabled(!controller.canEditSettings)
+                HStack {
+                    Text(controller.historyLimit == .off
+                         ? "History storage is turned off."
+                         : "Keeps up to \(controller.historyLimit.rawValue) recent transcripts locally.")
+                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                    Spacer()
+                    Button("Clear History", role: .destructive) {
+                        controller.clearDictationHistory()
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.dictationHistory.isEmpty && controller.lastTranscription.isEmpty)
+                }
+            }
             Divider()
             MyWordsLink(count: controller.dictionary.savedWords.count, action: words)
             Button(action: showOnboarding) {

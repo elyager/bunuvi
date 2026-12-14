@@ -32,6 +32,24 @@ enum SilenceTimeoutOption: Int, CaseIterable, Identifiable {
     }
 }
 
+enum DictationHistoryLimit: Int, CaseIterable, Identifiable {
+    case off = 0
+    case ten = 10
+    case twentyFive = 25
+    case fifty = 50
+
+    var id: Int { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .off: "Off (0)"
+        case .ten: "10"
+        case .twentyFive: "25 (default)"
+        case .fifty: "50"
+        }
+    }
+}
+
 extension UserDefaults {
     var dictationMode: DictationMode {
         get { DictationMode(rawValue: string(forKey: "dictationMode") ?? "") ?? .standard }
@@ -83,6 +101,19 @@ extension UserDefaults {
             return version.contains("-")
         }
         set { set(newValue, forKey: "includesBetaUpdates") }
+    }
+
+    var dictationHistoryLimit: DictationHistoryLimit {
+        get {
+            guard object(forKey: "dictationHistoryLimit") != nil else { return .twentyFive }
+            return DictationHistoryLimit(rawValue: integer(forKey: "dictationHistoryLimit")) ?? .twentyFive
+        }
+        set { set(newValue.rawValue, forKey: "dictationHistoryLimit") }
+    }
+
+    var clearHistoryOnQuit: Bool {
+        get { bool(forKey: "clearHistoryOnQuit") }
+        set { set(newValue, forKey: "clearHistoryOnQuit") }
     }
 
     private func shortcut(forKey key: String) -> KeyboardShortcut? {

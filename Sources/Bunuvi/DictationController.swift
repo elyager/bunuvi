@@ -49,6 +49,7 @@ final class DictationController: ObservableObject {
     @Published var phase: Phase = .loadingModel
     @Published var lastTranscription = ""
     @Published var lastTranscriptionMeta: TranscriptionMetadata?
+    @Published private(set) var dictationHistory: [DictationHistoryEntry] = []
     @Published var lastError: String?
     @Published private(set) var modelReady = false
     @Published private(set) var usingEuropeanOnlyFallback = false
@@ -57,6 +58,8 @@ final class DictationController: ObservableObject {
     @Published private var storedLanguage: DictationLanguage
     @Published private var storedSilenceTimeout: SilenceTimeoutOption
     @Published private var storedVoiceIsolation: Bool
+    @Published private var storedHistoryLimit: DictationHistoryLimit
+    @Published private var storedClearHistoryOnQuit: Bool
     @Published var holdShortcut: KeyboardShortcut {
         didSet { defaults.holdShortcut = holdShortcut; hotkey.holdShortcut = holdShortcut }
     }
@@ -106,6 +109,27 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedVoiceIsolation != newValue else { return }
             storedVoiceIsolation = newValue
             defaults.voiceIsolationEnabled = newValue
+        }
+    }
+    var historyLimit: DictationHistoryLimit {
+        get { storedHistoryLimit }
+        set {
+            guard storedHistoryLimit != newValue else { return }
+            storedHistoryLimit = newValue
+            defaults.dictationHistoryLimit = newValue
+            dictationHistory = DictationHistoryStore.enforcingLimit(newValue, on: dictationHistory, defaults: defaults)
+            if newValue == .off {
+                lastTranscription = ""
+                lastTranscriptionMeta = nil
+            }
+        }
+    }
+    var clearHistoryOnQuit: Bool {
+        get { storedClearHistoryOnQuit }
+        set {
+            guard storedClearHistoryOnQuit != newValue else { return }
+            storedClearHistoryOnQuit = newValue
+            defaults.clearHistoryOnQuit = newValue
         }
     }
     var canEditSettings: Bool { phase == .idle && shortcutCaptureTarget == nil }
@@ -178,6 +202,10 @@ final class DictationController: ObservableObject {
         storedLanguage = defaults.dictationLanguage
         storedSilenceTimeout = defaults.silenceTimeout
         storedVoiceIsolation = defaults.voiceIsolationEnabled
+        let loadedHistoryLimit = defaults.dictationHistoryLimit
+        storedHistoryLimit = loadedHistoryLimit
+        storedClearHistoryOnQuit = defaults.clearHistoryOnQuit
+        dictationHistory = DictationHistoryStore.load(from: defaults, limit: loadedHistoryLimit)
         holdShortcut = defaults.holdShortcut
         handsFreeShortcut = defaults.handsFreeShortcut
         teachWordShortcut = defaults.teachWordShortcut
@@ -296,6 +324,46 @@ final class DictationController: ObservableObject {
             guard cleaned.count <= 60, wordCount <= 4 else { overlay.flash("Highlight a word or short phrase"); return }
             if let saved = dictionary.addVocabulary(cleaned) { overlay.flash("Saved \"\(saved)\"") }
         }
+    }
+
+    func clearDictationHistory() {
+        dictationHistory = []
+        lastTranscription = ""
+        lastTranscriptionMeta = nil
+        DictationHistoryStore.clear(in: defaults)
+    }
+
+    func clearHistoryIfConfiguredOnQuit() {
+        guard storedClearHistoryOnQuit else { return }
+        clearDictationHistory()
+    }
+
+    func copyHistoryEntry(_ entry: DictationHistoryEntry) {
+        system.copyToClipboard(entry.text)
+    }
+
+    @discardableResult
+    func reinsertHistoryEntry(_ entry: DictationHistoryEntry) -> Bool {
+        reinsertTextFromHistory(entry.text)
+    }
+
+    @discardableResult
+    func reinsertTextFromHistory(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if system.accessibilityGranted() {
+            if system.insertText(trimmed) {
+                overlay.flashCompleted("Re-inserted")
+                return true
+            }
+            system.copyToClipboard(trimmed)
+            overlay.flash("Copied — no text field focused")
+            return false
+        }
+        system.copyToClipboard(trimmed)
+        accessibilityGranted = false
+        overlay.flash("Copied — enable Accessibility to insert text")
+        return false
     }
 
     func retryModelPreparation() {
@@ -607,7 +675,8 @@ final class DictationController: ObservableObject {
                     phase = .idle; resetLiveInsertion(); overlay.flash("No speech recognized"); return
                 }
                 let meta = TranscriptionMetadata(detectedLanguage: detectedLanguage)
-                lastTranscription = text; lastTranscriptionMeta = meta; lastError = nil
+                recordTranscriptionResult(text, meta: meta)
+                lastError = nil
                 BunuviTips.recordDictationCompleted(mode: streamingTask != nil ? .live : .standard)
 
                 if streamingTask != nil {
@@ -683,13 +752,25 @@ final class DictationController: ObservableObject {
         liveInput?.finish(throwing: error); liveInput = nil; liveTask = nil; liveSessionID = nil
         resetLiveInsertion()
         if !liveTranscription.isEmpty {
-            lastTranscription = liveTranscription
-            lastTranscriptionMeta = TranscriptionMetadata(
+            let meta = TranscriptionMetadata(
                 detectedLanguage: LanguageDetector.detect(in: liveTranscription)
             )
+            recordTranscriptionResult(liveTranscription, meta: meta)
         }
         phase = .idle
         lastError = error.localizedDescription
         overlay.flash("Streaming error: \(error.localizedDescription)")
+    }
+
+    private func recordTranscriptionResult(_ text: String, meta: TranscriptionMetadata) {
+        lastTranscription = text
+        lastTranscriptionMeta = meta
+        dictationHistory = DictationHistoryStore.record(
+            text: text,
+            languageLabel: meta.displaySummary,
+            into: dictationHistory,
+            limit: storedHistoryLimit,
+            defaults: defaults
+        )
     }
 }
