@@ -130,4 +130,63 @@ final class CohereTranscriberTests: XCTestCase {
         let text = try await transcriber.transcribe([0.1], language: .auto)
         XCTAssertEqual(text, "recovered")
     }
+
+    func testResolvePythonURLRejectsEnvOverrideWhenDisabledAndUntrustedExecutables() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cohere-sec-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        // Non-python executable is rejected even if executable and owned by current user.
+        let fakeTool = dir.appendingPathComponent("evil_tool")
+        try "#!/bin/sh\nexit 0\n".write(to: fakeTool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeTool.path)
+        XCTAssertFalse(CohereTranscriber.isTrustedPythonExecutable(at: fakeTool))
+
+        // World-writable python binary is rejected.
+        let writablePython = dir.appendingPathComponent("python3")
+        try "#!/bin/sh\nexit 0\n".write(to: writablePython, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: writablePython.path)
+        XCTAssertFalse(CohereTranscriber.isTrustedPythonExecutable(at: writablePython))
+
+        // Safe python binary is accepted when override is allowed, and ignored when disabled.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writablePython.path)
+        XCTAssertTrue(CohereTranscriber.isTrustedPythonExecutable(at: writablePython))
+
+        let allowed = CohereTranscriber.resolvePythonURL(
+            environment: ["BUNUVI_MLX_AUDIO_PYTHON": writablePython.path],
+            allowEnvironmentOverride: true
+        )
+        XCTAssertEqual(allowed?.path, writablePython.path)
+
+        let ignored = CohereTranscriber.resolvePythonURL(
+            environment: ["BUNUVI_MLX_AUDIO_PYTHON": writablePython.path],
+            allowEnvironmentOverride: false
+        )
+        XCTAssertNotEqual(ignored?.path, writablePython.path)
+    }
+
+    func testHeavyStderrOutputDoesNotDeadlockWorker() async throws {
+        let script = try writeFakeWorker("""
+        import json, sys
+        # Exceed macOS 64 KB pipe buffer on stderr before signaling ready.
+        sys.stderr.write("x" * 200_000 + "\\n")
+        sys.stderr.flush()
+        print(json.dumps({"type": "ready"}), flush=True)
+        for line in sys.stdin:
+            req = json.loads(line)
+            if req.get("type") == "set_vocabulary":
+                print(json.dumps({"type": "vocabulary_updated", "count": 0}), flush=True)
+                continue
+            sys.stderr.write("y" * 200_000 + "\\n")
+            sys.stderr.flush()
+            print(json.dumps({"text": "ok-after-stderr"}), flush=True)
+        """)
+
+        let transcriber = CohereTranscriber(variant: .nano, pythonURL: pythonURL, scriptURL: script)
+        try await transcriber.prepare()
+        let out = try await transcriber.transcribe([0.1, 0.2], language: .en)
+        XCTAssertEqual(out, "ok-after-stderr")
+    }
 }

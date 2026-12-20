@@ -29,8 +29,6 @@ final class CorrectionMonitorTests: XCTestCase {
 
     func testLearnsVerifiedEditAfterStabilityWindow() async throws {
         let dictionary = try makeDictionary()
-        let pasteboard = NSPasteboard(name: .init("CorrectionMonitorTests.\(UUID().uuidString)"))
-        addTeardownBlock { pasteboard.releaseGlobally() }
 
         var fieldText = "Please call Jager tomorrow"
         var learnedWords: [String] = []
@@ -40,9 +38,6 @@ final class CorrectionMonitorTests: XCTestCase {
         config.pollInterval = .milliseconds(10)
         config.verifyWindow = 0.2
         config.stabilityWindow = 0.05
-        config.clipboardWarmup = 0.01
-        config.pasteboard = pasteboard
-        config.frontmostPID = { 1234 }
         config.readDestination = { _ in fieldText }
 
         let monitor = CorrectionMonitor(dictionary: dictionary, configuration: config)
@@ -60,8 +55,6 @@ final class CorrectionMonitorTests: XCTestCase {
 
     func testStopFlushesVerifiedEditImmediately() async throws {
         let dictionary = try makeDictionary()
-        let pasteboard = NSPasteboard(name: .init("CorrectionMonitorTests.\(UUID().uuidString)"))
-        addTeardownBlock { pasteboard.releaseGlobally() }
 
         var fieldText = "Jager"
         var learnedWords: [String] = []
@@ -71,8 +64,6 @@ final class CorrectionMonitorTests: XCTestCase {
         config.pollInterval = .milliseconds(10)
         config.verifyWindow = 0.5
         config.stabilityWindow = 10.0 // Never reaches stability via polling
-        config.pasteboard = pasteboard
-        config.frontmostPID = { 1234 }
         config.readDestination = { _ in fieldText }
 
         let monitor = CorrectionMonitor(dictionary: dictionary, configuration: config)
@@ -88,20 +79,15 @@ final class CorrectionMonitorTests: XCTestCase {
         XCTAssertEqual(dictionary.apply(to: "Jager"), "Yager")
     }
 
-    func testClipboardFallbackLearnsOnlyFromSameApplication() async throws {
+    func testClipboardChangesNeverLeakIntoDictionary() async throws {
         let dictionary = try makeDictionary()
         let pasteboard = NSPasteboard(name: .init("CorrectionMonitorTests.\(UUID().uuidString)"))
         addTeardownBlock { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
 
-        var activePID: pid_t = 100
         var learnedWords: [String] = []
-
         var config = CorrectionMonitor.Configuration()
         config.pollInterval = .milliseconds(10)
-        config.clipboardWarmup = 0.01
-        config.pasteboard = pasteboard
-        config.frontmostPID = { activePID }
         config.readDestination = { _ in nil }
 
         let monitor = CorrectionMonitor(dictionary: dictionary, configuration: config)
@@ -110,18 +96,13 @@ final class CorrectionMonitorTests: XCTestCase {
         monitor.watch("Please call Jager tomorrow", destination: nil)
         try await Task.sleep(for: .milliseconds(25))
 
-        // Copy from a different app (PID 999) is ignored.
-        activePID = 999
         pasteboard.clearContents()
-        pasteboard.setString("Please call Yager tomorrow", forType: .string)
-        try await Task.sleep(for: .milliseconds(35))
-        XCTAssertTrue(learnedWords.isEmpty)
+        pasteboard.setString("Please call SuperSecretPass tomorrow", forType: .string)
+        try await Task.sleep(for: .milliseconds(50))
 
-        // Copy from the original app (PID 100) learns the correction.
-        activePID = 100
-        pasteboard.clearContents()
-        pasteboard.setString("Please call Yager tomorrow", forType: .string)
-        try await waitUntil { learnedWords == ["Yager"] }
+        XCTAssertTrue(learnedWords.isEmpty)
+        XCTAssertTrue(dictionary.rules.isEmpty)
+        XCTAssertTrue(dictionary.vocabulary.isEmpty)
         monitor.stop()
     }
 }

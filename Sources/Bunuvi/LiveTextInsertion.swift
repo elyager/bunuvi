@@ -74,7 +74,7 @@ final class LiveTextInsertion: LiveInsertionSession {
         let previous = pendingUpdate
         let update = Task { @MainActor in
             _ = await previous?.value
-            guard currentRevision == self.revision else { return self.isActive }
+            guard self.isActive, !Task.isCancelled, currentRevision == self.revision else { return false }
             return await self.performUpdate(text, freeze: freeze)
         }
         pendingUpdate = update
@@ -87,7 +87,11 @@ final class LiveTextInsertion: LiveInsertionSession {
         return TextInserter.isEditableFocused(destination.element, pid: applicationPID)
     }
 
-    func cancel() { isActive = false; revision += 1 }
+    func cancel() {
+        isActive = false
+        revision += 1
+        pendingUpdate?.cancel()
+    }
     func waitForPendingUpdate() async { _ = await pendingUpdate?.value }
 
     private func performUpdate(_ text: String, freeze: Bool) async -> Bool {
@@ -116,15 +120,23 @@ final class LiveTextInsertion: LiveInsertionSession {
         var deliveredValue: String?
         let firstAtStart = !hasDelivered && replacement.location == 0 && replacement.length == 0
         guard await waitForSelection(replacement, on: element),
-              isActive, element.axString(kAXValueAttribute) == expectedValue,
-              await TextInserter.pasteLive(text, into: element, delivered: {
-                  guard let actual = element.axString(kAXValueAttribute),
-                        Self.verifiesDelivery(actual: actual, expected: nextValue, text: text, firstPasteAtStart: firstAtStart) else {
-                      return false
+              isActive, !Task.isCancelled, element.axString(kAXValueAttribute) == expectedValue,
+              await TextInserter.pasteLive(
+                  text,
+                  into: element,
+                  stillActive: { [weak self] in
+                      guard let self else { return false }
+                      return self.isActive && !Task.isCancelled
+                  },
+                  delivered: {
+                      guard let actual = element.axString(kAXValueAttribute),
+                            Self.verifiesDelivery(actual: actual, expected: nextValue, text: text, firstPasteAtStart: firstAtStart) else {
+                          return false
+                      }
+                      deliveredValue = actual
+                      return true
                   }
-                  deliveredValue = actual
-                  return true
-              }) else {
+              ) else {
             if isActive, TextInserter.isEditableFocused(element, pid: applicationPID),
                element.axString(kAXValueAttribute) == expectedValue {
                 element.setAXSelectedRange(expectedSelection)
@@ -160,7 +172,7 @@ final class LiveTextInsertion: LiveInsertionSession {
     }
 
     private func keyboardStillFocused() -> Bool {
-        guard isActive,
+        guard isActive, !Task.isCancelled,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == applicationPID,
               let keyboardFocus, let focused = TextInserter.focusedElement(),
               CFEqual(focused, keyboardFocus) else { return false }
@@ -203,7 +215,7 @@ final class LiveTextInsertion: LiveInsertionSession {
     private func waitForSelection(_ expected: CFRange, on element: AXUIElement) async -> Bool {
         let start = ContinuousClock.now
         while ContinuousClock.now - start < .milliseconds(250) {
-            guard isActive, TextInserter.isEditableFocused(element, pid: applicationPID) else { return false }
+            guard isActive, !Task.isCancelled, TextInserter.isEditableFocused(element, pid: applicationPID) else { return false }
             if let actual = element.axSelectedRange(), actual.location == expected.location, actual.length == expected.length {
                 return true
             }

@@ -48,4 +48,70 @@ final class TextInserterTests: XCTestCase {
         TextInserter.restore(items: emptySaved, to: pb, ifChangeCount: count)
         XCTAssertNil(pb.string(forType: .string))
     }
+
+    @MainActor
+    func testPasteLiveClearedOnCancelAfterPostToPreventSecretLeak() async throws {
+        let pb = makePrivatePasteboard()
+        pb.clearContents()
+        pb.setString("copied-password-secret", forType: .string)
+
+        var focused = true
+        var pasteCount = 0
+        let delivered = await TextInserter.pasteLive(
+            "dictated text",
+            pasteboard: pb,
+            restoreDelay: 0.08,
+            postPaste: {
+                pasteCount += 1
+                // Focus drops immediately after ⌘V is queued in the HID event stream.
+                focused = false
+            },
+            stillFocused: { focused },
+            delivered: { false }
+        )
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(pasteCount, 1)
+        // Must NOT immediately restore the secret while the queued ⌘V is still in flight.
+        XCTAssertNil(pb.string(forType: .string))
+
+        // After the drain delay, the original clipboard is safely restored.
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(pb.string(forType: .string), "copied-password-secret")
+    }
+
+    @MainActor
+    func testPasteLiveSkipsPostWhenCancelledBeforePosting() async {
+        let pb = makePrivatePasteboard()
+        pb.clearContents()
+        pb.setString("copied-password-secret", forType: .string)
+
+        var pasteCount = 0
+        let delivered = await TextInserter.pasteLive(
+            "dictated text",
+            pasteboard: pb,
+            restoreDelay: 0.05,
+            postPaste: { pasteCount += 1 },
+            stillFocused: { false },
+            delivered: { false }
+        )
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(pasteCount, 0)
+        XCTAssertEqual(pb.string(forType: .string), "copied-password-secret")
+    }
+
+    func testContainsConcealedDataDetectsPasswordManagerMarkers() {
+        let pb = makePrivatePasteboard()
+        pb.clearContents()
+        pb.setString("normal text", forType: .string)
+        XCTAssertFalse(TextInserter.containsConcealedData(pb))
+
+        let secretItem = NSPasteboardItem()
+        secretItem.setString("s3cr3t", forType: .string)
+        secretItem.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        pb.clearContents()
+        pb.writeObjects([secretItem])
+        XCTAssertTrue(TextInserter.containsConcealedData(pb))
+    }
 }

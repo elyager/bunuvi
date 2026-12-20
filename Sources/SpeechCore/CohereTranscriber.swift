@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Persistent local Python mlx-audio actor for Cohere Transcribe 2.0 (8-bit and Nano).
@@ -11,12 +12,25 @@ package actor CohereTranscriber: Transcriber {
         }
     }
 
+    private static let ignoreSIGPIPE: Void = {
+        _ = signal(SIGPIPE, SIG_IGN)
+    }()
+
+    package static let defaultAllowEnvironmentPythonOverride: Bool = {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }()
+
     package let variant: Variant
     private let pythonURLOverride: URL?
     private let scriptURLOverride: URL?
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
     private var stdoutBuffer = Data()
     private var vocabulary: [String] = []
     private var syncedVocabulary: [String]?
@@ -26,12 +40,19 @@ package actor CohereTranscriber: Transcriber {
         self.pythonURLOverride = pythonURL
         self.scriptURLOverride = scriptURL
     }
-    deinit { if let process, process.isRunning { process.terminate() } }
+    deinit {
+        stderrHandle?.readabilityHandler = nil
+        if let process, process.isRunning { process.terminate() }
+    }
 
-    package static func resolvePythonURL() -> URL? {
-        if let envPath = ProcessInfo.processInfo.environment["BUNUVI_MLX_AUDIO_PYTHON"],
-           FileManager.default.isExecutableFile(atPath: envPath) {
-            return URL(fileURLWithPath: envPath)
+    package static func resolvePythonURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowEnvironmentOverride: Bool = defaultAllowEnvironmentPythonOverride
+    ) -> URL? {
+        if allowEnvironmentOverride,
+           let envPath = environment["BUNUVI_MLX_AUDIO_PYTHON"], !envPath.isEmpty {
+            let url = URL(fileURLWithPath: envPath)
+            return isTrustedPythonExecutable(at: url) ? url : nil
         }
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -39,10 +60,49 @@ package actor CohereTranscriber: Transcriber {
             repoRoot.appendingPathComponent(".build/mlx-audio-venv/bin/python3"),
             ModelStorage.directory.deletingLastPathComponent().appendingPathComponent("mlx-audio-venv/bin/python3"),
         ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        return candidates.first { isTrustedPythonExecutable(at: $0) }
+    }
+
+    package static func isTrustedPythonExecutable(at url: URL) -> Bool {
+        let path = url.path
+        guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+
+        let currentUID = geteuid()
+        func isTrustedOwner(_ uid: uid_t) -> Bool { uid == 0 || uid == currentUID }
+        func isNotGroupOrWorldWritable(_ mode: mode_t) -> Bool { (mode & (S_IWGRP | S_IWOTH)) == 0 }
+
+        var linkStat = stat()
+        guard lstat(path, &linkStat) == 0, isTrustedOwner(linkStat.st_uid) else { return false }
+        if (linkStat.st_mode & S_IFMT) != S_IFLNK, !isNotGroupOrWorldWritable(linkStat.st_mode) {
+            return false
+        }
+
+        let parentPath = url.deletingLastPathComponent().path
+        var parentStat = stat()
+        guard stat(parentPath, &parentStat) == 0,
+              isTrustedOwner(parentStat.st_uid),
+              isNotGroupOrWorldWritable(parentStat.st_mode) else { return false }
+
+        let resolved = url.resolvingSymlinksInPath()
+        guard resolved.lastPathComponent.lowercased().hasPrefix("python") else { return false }
+
+        var targetStat = stat()
+        guard stat(resolved.path, &targetStat) == 0,
+              (targetStat.st_mode & S_IFMT) == S_IFREG,
+              isTrustedOwner(targetStat.st_uid),
+              isNotGroupOrWorldWritable(targetStat.st_mode) else { return false }
+
+        let resolvedParentPath = resolved.deletingLastPathComponent().path
+        var resolvedParentStat = stat()
+        guard stat(resolvedParentPath, &resolvedParentStat) == 0,
+              isTrustedOwner(resolvedParentStat.st_uid),
+              isNotGroupOrWorldWritable(resolvedParentStat.st_mode) else { return false }
+
+        return true
     }
 
     package func prepare() async throws {
+        _ = Self.ignoreSIGPIPE
         if let process, process.isRunning { return }
         guard let python = pythonURLOverride ?? Self.resolvePythonURL() else {
             throw TranscriberError.modelLoadFailed(
@@ -54,22 +114,34 @@ package actor CohereTranscriber: Transcriber {
 
         let proc = Process()
         proc.executableURL = python
-        proc.arguments = [script.path, "--engine", variant.rawValue]
-        var env = ProcessInfo.processInfo.environment
+        proc.arguments = ["-E", script.path, "--engine", variant.rawValue]
+        var env = ProcessInfo.processInfo.environment.filter { key, _ in
+            !key.hasPrefix("PYTHON") && !key.hasPrefix("DYLD_")
+        }
         env["HF_HUB_DISABLE_XET"] = env["HF_HUB_DISABLE_XET"] ?? "1"
         proc.environment = env
 
-        let stdinPipe = Pipe(), stdoutPipe = Pipe()
+        let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe
-        proc.standardError = Pipe()
+        proc.standardError = stderrPipe
+        let stderrReadHandle = stderrPipe.fileHandleForReading
+        stderrReadHandle.readabilityHandler = { handle in
+            if handle.availableData.isEmpty {
+                handle.readabilityHandler = nil
+            }
+        }
 
         do { try proc.run() }
-        catch { throw TranscriberError.modelLoadFailed("Could not launch speech worker: \(error.localizedDescription)") }
+        catch {
+            stderrReadHandle.readabilityHandler = nil
+            throw TranscriberError.modelLoadFailed("Could not launch speech worker: \(error.localizedDescription)")
+        }
 
         process = proc
         stdinHandle = stdinPipe.fileHandleForWriting
         stdoutHandle = stdoutPipe.fileHandleForReading
+        stderrHandle = stderrReadHandle
         stdoutBuffer = Data()
 
         let response = try readResponseLine()
@@ -164,8 +236,9 @@ package actor CohereTranscriber: Transcriber {
     }
 
     private func stopProcess() {
+        stderrHandle?.readabilityHandler = nil
         if let process, process.isRunning { process.terminate() }
-        process = nil; stdinHandle = nil; stdoutHandle = nil
+        process = nil; stdinHandle = nil; stdoutHandle = nil; stderrHandle = nil
         stdoutBuffer = Data(); syncedVocabulary = nil
     }
 }
