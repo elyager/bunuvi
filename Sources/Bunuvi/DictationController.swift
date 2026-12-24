@@ -15,11 +15,12 @@ final class DictationController: ObservableObject {
     }
 
     enum ShortcutTarget: Equatable {
-        case hold, handsFree, teachWord
+        case hold, handsFree, aiCompact, teachWord
         var displayName: String {
             switch self {
             case .hold: "Hold to Dictate"
             case .handsFree: "Hands-Free Dictation"
+            case .aiCompact: "AI Compact Dictation"
             case .teachWord: "Remember Word"
             }
         }
@@ -41,6 +42,9 @@ final class DictationController: ObservableObject {
         var makeFallbackLiveEngine: (DictationLanguage) -> any StreamingTranscriber = {
             NemotronStreamingTranscriber(language: $0)
         }
+        var compressForAI: @Sendable (String) async -> String = { text in
+            await CavemanCompressor.compress(text, style: .medium).compressed
+        }
         var liveRebindDelay: Duration = .milliseconds(150)
     }
 
@@ -58,6 +62,7 @@ final class DictationController: ObservableObject {
     @Published private var storedLanguage: DictationLanguage
     @Published private var storedSilenceTimeout: SilenceTimeoutOption
     @Published private var storedVoiceIsolation: Bool
+    @Published private var storedAICompact: Bool
     @Published private var storedHistoryLimit: DictationHistoryLimit
     @Published private var storedClearHistoryOnQuit: Bool
     @Published var holdShortcut: KeyboardShortcut {
@@ -68,6 +73,9 @@ final class DictationController: ObservableObject {
     }
     @Published var teachWordShortcut: KeyboardShortcut {
         didSet { defaults.teachWordShortcut = teachWordShortcut; hotkey.teachWordShortcut = teachWordShortcut }
+    }
+    @Published var aiCompactShortcut: KeyboardShortcut {
+        didSet { defaults.aiCompactShortcut = aiCompactShortcut; hotkey.aiCompactShortcut = aiCompactShortcut }
     }
     @Published var shortcutCaptureTarget: ShortcutTarget?
     @Published var shortcutError: String?
@@ -109,6 +117,14 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedVoiceIsolation != newValue else { return }
             storedVoiceIsolation = newValue
             defaults.voiceIsolationEnabled = newValue
+        }
+    }
+    var aiCompactEnabled: Bool {
+        get { storedAICompact }
+        set {
+            guard canEditSettings, storedAICompact != newValue else { return }
+            storedAICompact = newValue
+            defaults.aiCompactEnabled = newValue
         }
     }
     var historyLimit: DictationHistoryLimit {
@@ -169,6 +185,7 @@ final class DictationController: ObservableObject {
     private var lastSpeechActivity: ContinuousClock.Instant?
     private var stopTailTask: Task<Void, Never>?
     private var recordingMode: RecordingMode?
+    private var compactThisRecording = false
     private var hasStarted = false
     private var hotkeyIsRunning = false
 
@@ -202,12 +219,14 @@ final class DictationController: ObservableObject {
         storedLanguage = defaults.dictationLanguage
         storedSilenceTimeout = defaults.silenceTimeout
         storedVoiceIsolation = defaults.voiceIsolationEnabled
+        storedAICompact = defaults.aiCompactEnabled
         let loadedHistoryLimit = defaults.dictationHistoryLimit
         storedHistoryLimit = loadedHistoryLimit
         storedClearHistoryOnQuit = defaults.clearHistoryOnQuit
         dictationHistory = DictationHistoryStore.load(from: defaults, limit: loadedHistoryLimit)
         holdShortcut = defaults.holdShortcut
         handsFreeShortcut = defaults.handsFreeShortcut
+        aiCompactShortcut = defaults.aiCompactShortcut
         teachWordShortcut = defaults.teachWordShortcut
         accessibilityGranted = system.accessibilityGranted()
         microphoneGranted = system.microphoneGranted()
@@ -225,10 +244,12 @@ final class DictationController: ObservableObject {
 
         hotkey.holdShortcut = holdShortcut
         hotkey.handsFreeShortcut = handsFreeShortcut
+        hotkey.aiCompactShortcut = aiCompactShortcut
         hotkey.teachWordShortcut = teachWordShortcut
         hotkey.onHoldPress = { [weak self] in self?.holdShortcutPressed() }
         hotkey.onHoldRelease = { [weak self] in self?.holdShortcutReleased() }
         hotkey.onHandsFreeToggle = { [weak self] in self?.toggleHandsFree() }
+        hotkey.onAICompactToggle = { [weak self] in self?.toggleAICompactDictation() }
         hotkey.onTeachWord = { [weak self] in self?.teachSelectedWord() }
         hotkey.onShortcutCaptured = { [weak self] in self?.finishShortcutCapture($0) }
         hotkey.onPaste = { TextInserter.restorePendingClipboardAfterPaste() }
@@ -287,6 +308,7 @@ final class DictationController: ObservableObject {
         cancelShortcutCapture()
         holdShortcut = .rightOption
         handsFreeShortcut = .functionSpace
+        aiCompactShortcut = .controlOptionCommandSpace
         teachWordShortcut = .controlOptionW
     }
 
@@ -300,14 +322,16 @@ final class DictationController: ObservableObject {
             return
         }
         let others: [KeyboardShortcut] = switch target {
-        case .hold: [handsFreeShortcut, teachWordShortcut]
-        case .handsFree: [holdShortcut, teachWordShortcut]
-        case .teachWord: [holdShortcut, handsFreeShortcut]
+        case .hold: [handsFreeShortcut, aiCompactShortcut, teachWordShortcut]
+        case .handsFree: [holdShortcut, aiCompactShortcut, teachWordShortcut]
+        case .aiCompact: [holdShortcut, handsFreeShortcut, teachWordShortcut]
+        case .teachWord: [holdShortcut, handsFreeShortcut, aiCompactShortcut]
         }
         guard !others.contains(shortcut) else { shortcutError = "Shortcuts must be different."; return }
         switch target {
         case .hold: holdShortcut = shortcut
         case .handsFree: handsFreeShortcut = shortcut
+        case .aiCompact: aiCompactShortcut = shortcut
         case .teachWord: teachWordShortcut = shortcut
         }
         shortcutError = nil
@@ -393,7 +417,12 @@ final class DictationController: ObservableObject {
 
     func toggleHandsFree() {
         if phase == .recording, recordingMode == .handsFree || mode == .live { endRecording() }
-        else if phase == .idle { beginRecording(mode: .handsFree) }
+        else if phase == .idle { beginRecording(mode: .handsFree, forceAICompact: false) }
+    }
+
+    func toggleAICompactDictation() {
+        if phase == .recording, recordingMode == .handsFree || mode == .live { endRecording() }
+        else if phase == .idle { beginRecording(mode: .handsFree, forceAICompact: true) }
     }
 
     func prepareCurrentEngine() {
@@ -447,7 +476,7 @@ final class DictationController: ObservableObject {
         Task { await router.updateVocabulary(terms) }
     }
 
-    private func beginRecording(mode: RecordingMode) {
+    private func beginRecording(mode: RecordingMode, forceAICompact: Bool = false) {
         guard phase == .idle, shortcutCaptureTarget == nil else {
             if phase == .loadingModel { overlay.flash("Still preparing dictation…") }
             return
@@ -509,6 +538,7 @@ final class DictationController: ObservableObject {
             }
             lastError = nil
             recordingMode = mode
+            compactThisRecording = forceAICompact || storedAICompact
             phase = .recording
             overlay.show(phase: .recording, live: self.mode == .live)
             if self.mode == .standard {
@@ -647,6 +677,8 @@ final class DictationController: ObservableObject {
         }
         liveInput?.finish(); liveInput = nil
         let streamingTask = liveTask; liveTask = nil
+        let shouldCompact = compactThisRecording
+        compactThisRecording = false
         let router = autoTranscriber, liveModelName = activeLiveModelName
         let selectedLanguage = language
 
@@ -669,10 +701,22 @@ final class DictationController: ObservableObject {
                     usingEuropeanOnlyFallback = outcome.engine == .parakeetUltra
                 }
                 liveSessionID = nil
-                let text = dictionary.apply(to: rawText)
-                Log.asr.info("transcribed \(text.count, privacy: .public) chars via \(usedModelName, privacy: .public) (\(detectedLanguage.shortLabel, privacy: .public)) in \(String(describing: ContinuousClock.now - start), privacy: .public)")
-                guard !text.isEmpty else {
+                let corrected = dictionary.apply(to: rawText)
+                Log.asr.info("transcribed \(corrected.count, privacy: .public) chars via \(usedModelName, privacy: .public) (\(detectedLanguage.shortLabel, privacy: .public)) in \(String(describing: ContinuousClock.now - start), privacy: .public)")
+                guard !corrected.isEmpty else {
                     phase = .idle; resetLiveInsertion(); overlay.flash("No speech recognized"); return
+                }
+                let text: String
+                var compactSavedPct: Int?
+                if streamingTask == nil, shouldCompact {
+                    let compacted = await system.compressForAI(corrected)
+                    text = compacted.isEmpty ? corrected : compacted
+                    if corrected.count > 0 && text.count < corrected.count {
+                        compactSavedPct = Int(((1.0 - Double(text.count) / Double(corrected.count)) * 100.0).rounded())
+                    }
+                    Log.app.info("aiCompact: \(corrected.count, privacy: .public) -> \(text.count, privacy: .public) chars")
+                } else {
+                    text = corrected
                 }
                 let meta = TranscriptionMetadata(detectedLanguage: detectedLanguage)
                 recordTranscriptionResult(text, meta: meta)
@@ -695,7 +739,7 @@ final class DictationController: ObservableObject {
                     return
                 }
                 phase = .idle
-                deliverBatchText(text)
+                deliverBatchText(text, compactSavedPct: compactSavedPct)
             } catch {
                 liveSessionID = nil; resetLiveInsertion()
                 Log.asr.error("transcription failed: \(error.localizedDescription, privacy: .public)")
@@ -705,12 +749,16 @@ final class DictationController: ObservableObject {
         }
     }
 
-    private func deliverBatchText(_ text: String) {
+    private func deliverBatchText(_ text: String, compactSavedPct: Int? = nil) {
         let correctionDestination = system.captureCorrectionDestination()
         if system.accessibilityGranted() {
             if system.insertText(text) {
                 Log.app.info("inserting via synthetic paste")
-                overlay.flashCompleted("Inserted")
+                if let saved = compactSavedPct, saved > 0 {
+                    overlay.flashCompleted("Compact (-\(saved)%)")
+                } else {
+                    overlay.flashCompleted("Inserted")
+                }
             } else {
                 Log.app.info("no editable element focused — copied to clipboard instead")
                 overlay.flash("Copied — no text field focused")

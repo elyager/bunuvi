@@ -8,6 +8,7 @@ struct KeyboardShortcut: Codable, Equatable {
     static let rightOption = KeyboardShortcut(modifierKeyCodes: [61], keyCode: nil)
     static let functionSpace = KeyboardShortcut(modifierKeyCodes: [63], keyCode: 49)
     static let controlOptionW = KeyboardShortcut(modifierKeyCodes: [59, 58], keyCode: 13)
+    static let controlOptionCommandSpace = KeyboardShortcut(modifierKeyCodes: [59, 58, 55], keyCode: 49)
 
     private static let modifierOrder: [UInt16] = [63, 59, 62, 58, 61, 55, 54]
 

@@ -6,6 +6,7 @@ final class HotkeyMonitor {
     var onHoldPress: () -> Void = {}
     var onHoldRelease: () -> Void = {}
     var onHandsFreeToggle: () -> Void = {}
+    var onAICompactToggle: () -> Void = {}
     var onTeachWord: () -> Void = {}
     var onShortcutCaptured: (KeyboardShortcut?) -> Void = { _ in }
     var onPaste: () -> Void = {}
@@ -13,6 +14,7 @@ final class HotkeyMonitor {
 
     var holdShortcut: KeyboardShortcut = .rightOption
     var handsFreeShortcut: KeyboardShortcut = .functionSpace
+    var aiCompactShortcut: KeyboardShortcut = .controlOptionCommandSpace
     var teachWordShortcut: KeyboardShortcut = .controlOptionW
 
     private var eventTap: CFMachPort?
@@ -20,6 +22,7 @@ final class HotkeyMonitor {
     private var pressedModifiers: Set<UInt16> = []
     private var holdIsActive = false
     private var handsFreeIsActive = false
+    private var aiCompactIsActive = false
     private var teachWordIsActive = false
     private var suppressedKeyCodes: Set<UInt16> = []
     private var isCapturing = false
@@ -71,7 +74,7 @@ final class HotkeyMonitor {
         if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: false) }
         runLoopSource = nil; eventTap = nil
         pressedModifiers.removeAll(); suppressedKeyCodes.removeAll()
-        holdIsActive = false; handsFreeIsActive = false; teachWordIsActive = false; isCapturing = false
+        holdIsActive = false; handsFreeIsActive = false; aiCompactIsActive = false; teachWordIsActive = false; isCapturing = false
     }
 
     func captureNextShortcut() { isCapturing = true; capturedModifiers.removeAll() }
@@ -124,19 +127,22 @@ final class HotkeyMonitor {
 
         let isHold = holdShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
         let isHandsFree = handsFreeShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
+        let isAICompact = aiCompactShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
         let isTeach = teachWordShortcut.matches(modifiers: pressedModifiers, keyCode: keyCode)
-        let matched = isHold || isHandsFree || isTeach
+        let matched = isHold || isHandsFree || isAICompact || isTeach
         if !matched { onUserInteraction(); return false }
 
         suppressedKeyCodes.insert(keyCode)
         if isTeach, !teachWordIsActive { teachWordIsActive = true; dispatch { self.onTeachWord() } }
         if isHandsFree, !handsFreeIsActive { handsFreeIsActive = true; dispatch { self.onHandsFreeToggle() } }
+        if isAICompact, !aiCompactIsActive { aiCompactIsActive = true; dispatch { self.onAICompactToggle() } }
         if isHold, !holdIsActive { holdIsActive = true; dispatch { self.onHoldPress() } }
         return true
     }
 
     private func releaseKey(_ keyCode: UInt16) {
         if handsFreeShortcut.keyCode == keyCode { handsFreeIsActive = false }
+        if aiCompactShortcut.keyCode == keyCode { aiCompactIsActive = false }
         if teachWordShortcut.keyCode == keyCode { teachWordIsActive = false }
         if holdShortcut.keyCode == keyCode, holdIsActive {
             holdIsActive = false

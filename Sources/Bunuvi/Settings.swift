@@ -74,6 +74,11 @@ extension UserDefaults {
         set { set(newValue, forKey: "voiceIsolationEnabled") }
     }
 
+    var aiCompactEnabled: Bool {
+        get { bool(forKey: "aiCompactEnabled") }
+        set { set(newValue, forKey: "aiCompactEnabled") }
+    }
+
     var holdShortcut: KeyboardShortcut {
         get { shortcut(forKey: "holdShortcut") ?? .rightOption }
         set { setShortcut(newValue, forKey: "holdShortcut") }
@@ -87,6 +92,11 @@ extension UserDefaults {
     var teachWordShortcut: KeyboardShortcut {
         get { shortcut(forKey: "teachWordShortcut") ?? .controlOptionW }
         set { setShortcut(newValue, forKey: "teachWordShortcut") }
+    }
+
+    var aiCompactShortcut: KeyboardShortcut {
+        get { shortcut(forKey: "aiCompactShortcut") ?? .controlOptionCommandSpace }
+        set { setShortcut(newValue, forKey: "aiCompactShortcut") }
     }
 
     var hasCompletedOnboarding: Bool {

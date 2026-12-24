@@ -764,4 +764,81 @@ final class DictationControllerTests: XCTestCase {
         try await waitUntil { controller.modelReady && controller.phase == .idle }
         XCTAssertEqual(capturedLiveLanguages, [.fr, .ja])
     }
+
+    func testAICompactModePersistsAndCompressesBatchTranscriptsWhenEnabled() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "Yeah, let's run the apples to apples comparison for Bonobi.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        var bridge = harness.bridge
+        bridge.compressForAI = { _ in "run apples to apples comparison Bonobi." }
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: bridge
+        )
+        XCTAssertFalse(controller.aiCompactEnabled)
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        // Default off: inserts raw transcript unchanged
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && harness.insertedTexts.count == 1 }
+        XCTAssertEqual(harness.insertedTexts.last, "Yeah, let's run the apples to apples comparison for Bonobi.")
+
+        // Toggle on: persists in defaults and compresses batch dictation before insertion
+        controller.aiCompactEnabled = true
+        XCTAssertTrue(defaults.aiCompactEnabled)
+
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && harness.insertedTexts.count == 2 }
+        XCTAssertEqual(harness.insertedTexts.last, "run apples to apples comparison Bonobi.")
+        XCTAssertEqual(controller.lastTranscription, "run apples to apples comparison Bonobi.")
+    }
+
+    func testAICompactShortcutDefaultsToControlOptionCommandSpaceAndCompactsEvenWhenToggleOff() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let recorder = FakeRecorder()
+        recorder.samplesToReturn = Array(repeating: 0.25, count: Int(AudioRecorder.sampleRate * 0.6))
+        let stub = StubTranscriber(output: "Basically, I want to change the UI to be blue.")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        var bridge = harness.bridge
+        bridge.compressForAI = { _ in "change UI blue." }
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: bridge
+        )
+        XCTAssertEqual(controller.aiCompactShortcut, .controlOptionCommandSpace)
+        XCTAssertEqual(controller.aiCompactShortcut.displayName, "Control+Option+Command+Space")
+        XCTAssertFalse(controller.aiCompactEnabled)
+
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        // Dedicated AI compact shortcut compacts this dictation even while the toggle is off
+        controller.toggleAICompactDictation()
+        controller.toggleAICompactDictation()
+        try await waitUntil { controller.phase == .idle && harness.insertedTexts.count == 1 }
+        XCTAssertEqual(harness.insertedTexts.last, "change UI blue.")
+
+        // Next regular dictation still stays uncompacted while toggle is off
+        controller.holdShortcutPressed()
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle && harness.insertedTexts.count == 2 }
+        XCTAssertEqual(harness.insertedTexts.last, "Basically, I want to change the UI to be blue.")
+    }
 }

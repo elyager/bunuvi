@@ -174,6 +174,8 @@ private struct DictationHome: View {
                             shortcut: controller.holdShortcut, target: .hold)
                 shortcutRow("Hands-free", detail: "Press to start and stop",
                             shortcut: controller.handsFreeShortcut, target: .handsFree)
+                shortcutRow("AI compact", detail: "Press to start and stop (compact)",
+                            shortcut: controller.aiCompactShortcut, target: .aiCompact)
                 shortcutRow("Remember word", detail: "Highlight a word in any app",
                             shortcut: controller.teachWordShortcut, target: .teachWord)
             }
@@ -185,6 +187,28 @@ private struct DictationHome: View {
                 Button("Reset") { controller.restoreDefaultShortcuts() }
                     .controlSize(.mini).disabled(!controller.canEditSettings)
             }
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI compact").font(.system(size: 12, weight: .medium))
+                    Text(controller.mode == .live
+                         ? "Applies after recording (switch off Live mode to use)."
+                         : "Trims fillers and grammar glue for shorter AI prompts.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.bunuviSecondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $controller.aiCompactEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!controller.canEditSettings)
+                    .accessibilityLabel("AI compact mode")
+                    .accessibilityIdentifier("ai-compact-toggle")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 10))
             if controller.shortcutCaptureTarget != nil {
                 HStack {
                     Text("Press your new shortcut.").font(.caption)
