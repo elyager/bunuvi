@@ -41,7 +41,6 @@ final class DictationController: ObservableObject {
         var makeFallbackLiveEngine: (DictationLanguage) -> any StreamingTranscriber = {
             NemotronStreamingTranscriber(language: $0)
         }
-        var listInputDevices: () -> [AudioInputDevice] = { AudioInputDeviceStore.availableInputDevices() }
         var liveRebindDelay: Duration = .milliseconds(150)
     }
 
@@ -59,8 +58,6 @@ final class DictationController: ObservableObject {
     @Published private var storedLanguage: DictationLanguage
     @Published private var storedSilenceTimeout: SilenceTimeoutOption
     @Published private var storedVoiceIsolation: Bool
-    @Published private var storedInputDeviceUID: String?
-    @Published private(set) var availableInputDevices: [AudioInputDevice] = []
     @Published private var storedHistoryLimit: DictationHistoryLimit
     @Published private var storedClearHistoryOnQuit: Bool
     @Published var holdShortcut: KeyboardShortcut {
@@ -112,15 +109,6 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedVoiceIsolation != newValue else { return }
             storedVoiceIsolation = newValue
             defaults.voiceIsolationEnabled = newValue
-        }
-    }
-    var inputDeviceUID: String? {
-        get { storedInputDeviceUID }
-        set {
-            let normalized = (newValue?.isEmpty == true) ? nil : newValue
-            guard canEditSettings, storedInputDeviceUID != normalized else { return }
-            storedInputDeviceUID = normalized
-            defaults.inputDeviceUID = normalized
         }
     }
     var historyLimit: DictationHistoryLimit {
@@ -214,8 +202,6 @@ final class DictationController: ObservableObject {
         storedLanguage = defaults.dictationLanguage
         storedSilenceTimeout = defaults.silenceTimeout
         storedVoiceIsolation = defaults.voiceIsolationEnabled
-        storedInputDeviceUID = defaults.inputDeviceUID
-        availableInputDevices = system.listInputDevices()
         let loadedHistoryLimit = defaults.dictationHistoryLimit
         storedHistoryLimit = loadedHistoryLimit
         storedClearHistoryOnQuit = defaults.clearHistoryOnQuit
@@ -258,13 +244,6 @@ final class DictationController: ObservableObject {
         }
         Log.app.info("launch: mic=\(self.microphoneGranted, privacy: .public) accessibility=\(self.accessibilityGranted, privacy: .public) mode=\(self.mode.rawValue, privacy: .public) lang=\(self.language.rawValue, privacy: .public) routing=auto")
         prepareCurrentEngine()
-    }
-
-    func refreshInputDevices() {
-        let devices = system.listInputDevices()
-        if availableInputDevices != devices {
-            availableInputDevices = devices
-        }
     }
 
     func refreshPermissions() {
@@ -513,8 +492,7 @@ final class DictationController: ObservableObject {
                 let liveOptions = AudioCaptureOptions(
                     persistToDisk: false,
                     maxDurationSeconds: nil,
-                    voiceIsolation: storedVoiceIsolation,
-                    inputDeviceUID: storedInputDeviceUID
+                    voiceIsolation: storedVoiceIsolation
                 )
                 try recorder.start(options: liveOptions) { samples in
                     if case .dropped = input.yield(samples) {
@@ -525,8 +503,7 @@ final class DictationController: ObservableObject {
                 let batchOptions = AudioCaptureOptions(
                     persistToDisk: true,
                     maxDurationSeconds: AudioRecorder.maxRecordingDurationSeconds,
-                    voiceIsolation: storedVoiceIsolation,
-                    inputDeviceUID: storedInputDeviceUID
+                    voiceIsolation: storedVoiceIsolation
                 )
                 try recorder.start(options: batchOptions, onSamples: nil)
             }

@@ -1,7 +1,5 @@
-import AudioToolbox
 import AVFoundation
 import Combine
-import CoreAudio
 import Foundation
 
 /// Completed audio capture backed either by a temporary `.f32` file on disk
@@ -57,24 +55,20 @@ package final class RecordedAudio: @unchecked Sendable {
 }
 
 /// Controls whether captured audio is persisted to a temp file, whether a max duration applies,
-/// whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input,
-/// and which CoreAudio input device UID to record from (`nil` uses the system default).
+/// and whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input.
 package struct AudioCaptureOptions: Sendable, Equatable {
     package let persistToDisk: Bool
     package let maxDurationSeconds: Int?
     package let voiceIsolation: Bool
-    package let inputDeviceUID: String?
 
     package init(
         persistToDisk: Bool = true,
         maxDurationSeconds: Int? = AudioRecorder.maxRecordingDurationSeconds,
-        voiceIsolation: Bool = false,
-        inputDeviceUID: String? = nil
+        voiceIsolation: Bool = false
     ) {
         self.persistToDisk = persistToDisk
         self.maxDurationSeconds = maxDurationSeconds
         self.voiceIsolation = voiceIsolation
-        self.inputDeviceUID = inputDeviceUID
     }
 
     package static let batch = AudioCaptureOptions(
@@ -123,7 +117,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
 
     package private(set) var peak: Float = 0
 
-    private var engine = AVAudioEngine()
+    private let engine = AVAudioEngine()
     private let lock = NSLock()
     private let converterLock = NSLock()
     private let writerQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-writer", qos: .utility)
@@ -193,40 +187,15 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             self.onSamples = onSamples
         }
 
-        let newEngine = AVAudioEngine()
-        engine = newEngine
-        let input = newEngine.inputNode
-
-        if let uid = options.inputDeviceUID, !uid.isEmpty {
-            if let matched = AudioInputDeviceStore.deviceID(forUID: uid) {
-                if matched != AudioInputDeviceStore.defaultInputDeviceID(), let audioUnit = input.audioUnit {
-                    var deviceID = matched
-                    let status = AudioUnitSetProperty(
-                        audioUnit,
-                        kAudioOutputUnitProperty_CurrentDevice,
-                        kAudioUnitScope_Global,
-                        0,
-                        &deviceID,
-                        UInt32(MemoryLayout<AudioDeviceID>.size)
-                    )
-                    if status != noErr {
-                        Log.audio.error("could not set input device \(matched, privacy: .public): OSStatus \(status, privacy: .public)")
-                    }
-                }
-            } else {
-                Log.audio.info("preferred input device \(uid, privacy: .public) not connected; falling back to system default")
-            }
-        }
-
-        if options.voiceIsolation {
+        let input = engine.inputNode
+        if input.isVoiceProcessingEnabled != options.voiceIsolation {
             do {
-                try input.setVoiceProcessingEnabled(true)
-                Log.audio.info("voice isolation enabled")
+                try input.setVoiceProcessingEnabled(options.voiceIsolation)
+                Log.audio.info("voice isolation \(options.voiceIsolation ? "enabled" : "disabled", privacy: .public)")
             } catch {
-                Log.audio.error("could not set voice isolation=true: \(error.localizedDescription, privacy: .public)")
+                Log.audio.error("could not set voice isolation=\(options.voiceIsolation, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
-
         let inputFormat = input.outputFormat(forBus: 0)
         Log.audio.info("start: input format \(inputFormat.sampleRate, privacy: .public)Hz \(inputFormat.channelCount, privacy: .public)ch")
         guard inputFormat.sampleRate > 0 else {
@@ -235,12 +204,12 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         }
         converterLock.withLock { converter = AVAudioConverter(from: inputFormat, to: targetFormat) }
 
-        input.installTap(onBus: 0, bufferSize: Self.tapBufferSize, format: nil) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: Self.tapBufferSize, format: inputFormat) { [weak self] buffer, _ in
             self?.process(buffer, onSamples: onSamples)
         }
-        newEngine.prepare()
+        engine.prepare()
         do {
-            try newEngine.start()
+            try engine.start()
         } catch {
             input.removeTap(onBus: 0)
             converterLock.withLock { converter = nil }
@@ -378,9 +347,6 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
 
         var error: NSError?
         let ok: Bool = converterLock.withLock {
-            if converter == nil || converter?.inputFormat != buffer.format {
-                converter = AVAudioConverter(from: buffer.format, to: targetFormat)
-            }
             guard let converter else { return false }
             var consumed = false
             converter.convert(to: out, error: &error) { _, status in

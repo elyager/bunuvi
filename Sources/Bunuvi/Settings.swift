@@ -74,20 +74,6 @@ extension UserDefaults {
         set { set(newValue, forKey: "voiceIsolationEnabled") }
     }
 
-    var inputDeviceUID: String? {
-        get {
-            guard let uid = string(forKey: "inputDeviceUID"), !uid.isEmpty else { return nil }
-            return uid
-        }
-        set {
-            if let newValue, !newValue.isEmpty {
-                set(newValue, forKey: "inputDeviceUID")
-            } else {
-                removeObject(forKey: "inputDeviceUID")
-            }
-        }
-    }
-
     var holdShortcut: KeyboardShortcut {
         get { shortcut(forKey: "holdShortcut") ?? .rightOption }
         set { setShortcut(newValue, forKey: "holdShortcut") }

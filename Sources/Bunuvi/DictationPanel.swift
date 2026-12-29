@@ -483,25 +483,6 @@ private struct DictationSettings: View {
                      : "Stops hands-free and live dictation after \(controller.silenceTimeoutOption.displayName) without speech.")
                     .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                Picker("Microphone", selection: $controller.inputDeviceUID) {
-                    Text("System default").tag(String?.none)
-                    if !controller.availableInputDevices.isEmpty {
-                        Divider()
-                        ForEach(controller.availableInputDevices) { device in
-                            Text(device.name).tag(Optional(device.uid))
-                        }
-                    }
-                    if let selectedUID = controller.inputDeviceUID,
-                       !controller.availableInputDevices.contains(where: { $0.uid == selectedUID }) {
-                        Divider()
-                        Text("Disconnected microphone").tag(Optional(selectedUID))
-                    }
-                }
-                Text(controller.inputDeviceUID == nil
-                     ? "Uses macOS’s default input. Pick a built-in or wired mic to keep Bluetooth headphones from cutting music."
-                     : "Always records from this microphone. Falls back to system default if disconnected.")
-                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("Voice isolation", isOn: $controller.voiceIsolationEnabled)
                     .font(.callout)
                 Text("Reduces background noise in loud environments. May briefly lower other playing audio while recording.")
@@ -555,7 +536,6 @@ private struct DictationSettings: View {
                 Toggle("Include beta updates", isOn: $updater.includesBetaUpdates).font(.callout)
             }
         }
-        .onAppear { controller.refreshInputDevices() }
     }
 
     private var languageGuidance: String {
