@@ -37,6 +37,7 @@ final class DictationControllerTests: XCTestCase {
         var copiedTexts: [String] = []
         var insertShouldSucceed = true
         var selectedText: String?
+        var inputDevices: [AudioInputDevice] = []
 
         var bridge: DictationController.SystemBridge {
             var b = DictationController.SystemBridge()
@@ -51,6 +52,7 @@ final class DictationControllerTests: XCTestCase {
             }
             b.readSelectedText = { [unowned self] in self.selectedText }
             b.captureCorrectionDestination = { nil }
+            b.listInputDevices = { [unowned self] in self.inputDevices }
             b.liveRebindDelay = .zero
             return b
         }
@@ -763,5 +765,63 @@ final class DictationControllerTests: XCTestCase {
         controller.language = .ja
         try await waitUntil { controller.modelReady && controller.phase == .idle }
         XCTAssertEqual(capturedLiveLanguages, [.fr, .ja])
+    }
+
+    func testInputDeviceSettingPersistsAndFlowsToBatchAndLiveRecorderOptions() async throws {
+        let (defaults, _) = try makeDefaults()
+        let harness = TestHarness()
+        let builtIn = AudioInputDevice(uid: "BuiltInMicrophoneDevice", name: "MacBook Air Microphone", deviceID: 42, isBluetooth: false)
+        let airPods = AudioInputDevice(uid: "AirPods-UID", name: "AirPods", deviceID: 99, isBluetooth: true)
+        harness.inputDevices = [builtIn]
+        let recorder = FakeRecorder()
+        let stub = StubTranscriber(output: "hello")
+        let router = AutoTranscriber(nano: stub, ultra: stub)
+        var bridge = harness.bridge
+        bridge.makePrimaryLiveEngine = { _, _ in FakeStreamingEngine(finishOutput: "live") }
+
+        let controller = DictationController(
+            defaults: defaults,
+            recorder: recorder,
+            sharedCohereNano: stub,
+            autoTranscriber: router,
+            stopTailDuration: .zero,
+            system: bridge,
+            captureLiveInsertion: { nil }
+        )
+        XCTAssertNil(controller.inputDeviceUID)
+        XCTAssertEqual(controller.availableInputDevices, [builtIn])
+
+        controller.prepareCurrentEngine()
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+
+        // Selecting a microphone persists and flows into batch recording options.
+        controller.inputDeviceUID = builtIn.uid
+        XCTAssertEqual(defaults.inputDeviceUID, builtIn.uid)
+
+        controller.holdShortcutPressed()
+        XCTAssertEqual(recorder.lastStartOptions?.inputDeviceUID, builtIn.uid)
+
+        // Cannot change microphone while recording.
+        controller.inputDeviceUID = airPods.uid
+        XCTAssertEqual(controller.inputDeviceUID, builtIn.uid)
+        controller.holdShortcutReleased()
+        try await waitUntil { controller.phase == .idle }
+
+        // Refresh picks up newly connected devices.
+        harness.inputDevices = [builtIn, airPods]
+        controller.refreshInputDevices()
+        XCTAssertEqual(controller.availableInputDevices, [builtIn, airPods])
+
+        // Live mode also forwards the selected input device UID.
+        controller.mode = .live
+        try await waitUntil { controller.modelReady && controller.phase == .idle }
+        controller.holdShortcutPressed()
+        XCTAssertEqual(recorder.lastStartOptions?.inputDeviceUID, builtIn.uid)
+        controller.holdShortcutPressed()
+        try await waitUntil { controller.phase == .idle }
+
+        // Resetting to system default clears UserDefaults.
+        controller.inputDeviceUID = nil
+        XCTAssertNil(defaults.inputDeviceUID)
     }
 }

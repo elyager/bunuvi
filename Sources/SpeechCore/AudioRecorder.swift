@@ -1,5 +1,7 @@
+import AudioToolbox
 import AVFoundation
 import Combine
+import CoreAudio
 import Foundation
 
 /// Completed audio capture backed either by a temporary `.f32` file on disk
@@ -55,20 +57,24 @@ package final class RecordedAudio: @unchecked Sendable {
 }
 
 /// Controls whether captured audio is persisted to a temp file, whether a max duration applies,
-/// and whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input.
+/// whether Apple's Voice Processing I/O (noise suppression) is enabled on the microphone input,
+/// and which CoreAudio input device UID to record from (`nil` uses the system default).
 package struct AudioCaptureOptions: Sendable, Equatable {
     package let persistToDisk: Bool
     package let maxDurationSeconds: Int?
     package let voiceIsolation: Bool
+    package let inputDeviceUID: String?
 
     package init(
         persistToDisk: Bool = true,
         maxDurationSeconds: Int? = AudioRecorder.maxRecordingDurationSeconds,
-        voiceIsolation: Bool = false
+        voiceIsolation: Bool = false,
+        inputDeviceUID: String? = nil
     ) {
         self.persistToDisk = persistToDisk
         self.maxDurationSeconds = maxDurationSeconds
         self.voiceIsolation = voiceIsolation
+        self.inputDeviceUID = inputDeviceUID
     }
 
     package static let batch = AudioCaptureOptions(
@@ -118,6 +124,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
     package private(set) var peak: Float = 0
 
     private let engine = AVAudioEngine()
+    private var lastConfiguredDeviceID: AudioDeviceID?
     private let lock = NSLock()
     private let converterLock = NSLock()
     private let writerQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-writer", qos: .utility)
@@ -187,6 +194,11 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             self.onSamples = onSamples
         }
 
+        let targetDeviceID = resolveTargetDeviceID(for: options.inputDeviceUID)
+        if let lastConfiguredDeviceID, lastConfiguredDeviceID != targetDeviceID {
+            engine.reset()
+        }
+
         let input = engine.inputNode
         if input.isVoiceProcessingEnabled != options.voiceIsolation {
             do {
@@ -194,6 +206,22 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
                 Log.audio.info("voice isolation \(options.voiceIsolation ? "enabled" : "disabled", privacy: .public)")
             } catch {
                 Log.audio.error("could not set voice isolation=\(options.voiceIsolation, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if let targetDeviceID, let audioUnit = input.audioUnit {
+            var deviceID = targetDeviceID
+            let status = AudioUnitSetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &deviceID,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+            if status == noErr {
+                lastConfiguredDeviceID = targetDeviceID
+            } else {
+                Log.audio.error("could not set input device \(targetDeviceID, privacy: .public): OSStatus \(status, privacy: .public)")
             }
         }
         let inputFormat = input.outputFormat(forBus: 0)
@@ -266,6 +294,16 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             return RecordedAudio(samples: [])
         }
         return RecordedAudio(fileURL: fileURL!, sampleCount: recordedCount, ownsFile: true)
+    }
+
+    private func resolveTargetDeviceID(for uid: String?) -> AudioDeviceID? {
+        if let uid, !uid.isEmpty {
+            if let matched = AudioInputDeviceStore.deviceID(forUID: uid) {
+                return matched
+            }
+            Log.audio.info("preferred input device \(uid, privacy: .public) not connected; falling back to system default")
+        }
+        return AudioInputDeviceStore.defaultInputDeviceID()
     }
 
     private func cleanupTempFileSync() {
