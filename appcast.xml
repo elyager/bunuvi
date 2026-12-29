@@ -6,6 +6,16 @@
     <description><![CDATA[Updates for Bunuvi]]></description>
     <language>en</language>
     <item>
+      <title>Version 0.3.2</title>
+      <pubDate>Tue, 29 Dec 2026 22:59:15 GMT</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>0.3.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.3.2</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Add Microphone selector in Settings so you can pin Bunuvi to a specific input (like the built-in mic) and avoid Bluetooth headphone audio cuts after dictation</li></ul>]]></description>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.3.2/Bunuvi-0.3.2-arm64.dmg" sparkle:edSignature="n7WBm4RQ2GvQr3aCGRw4GU67sGBWaZ5kK9mpvISMUl7hnrkUqzE5WzQxelF5JcMe9fBxpNcuO4+54iY5ah6kAA==" length="12984104" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.3.1</title>
       <pubDate>Mon, 28 Dec 2026 20:41:20 GMT</pubDate>
       <sparkle:version>11</sparkle:version>
