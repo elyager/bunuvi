@@ -118,5 +118,13 @@ final class HotkeyMonitorTests: XCTestCase {
         // Real Cmd+V triggers onPaste (and also counts as user interaction).
         XCTAssertFalse(monitor.handleEvent(type: .keyDown, keyCode: 9, flags: .maskCommand))
         XCTAssertEqual(pastes, 1)
+
+        // When monitorsUserInteraction is false (idle / standard mode), mouse & scroll do not fire onUserInteraction.
+        monitor.monitorsUserInteraction = false
+        let before = interactions
+        XCTAssertFalse(monitor.handleEvent(type: .leftMouseDown))
+        XCTAssertFalse(monitor.handleEvent(type: .scrollWheel))
+        XCTAssertFalse(monitor.handleEvent(type: .keyDown, keyCode: 0, flags: []))
+        XCTAssertEqual(interactions, before)
     }
 }

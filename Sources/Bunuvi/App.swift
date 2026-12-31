@@ -165,21 +165,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
-/// Headless verification: `Bunuvi --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]`
+/// Headless verification: `Bunuvi --transcribe file.wav [--cohere-nano|--ultra] [--incremental] [--lang en|es|auto]`
 enum SelfTest {
     @MainActor
     static func runIfRequested() -> Bool {
         let args = CommandLine.arguments
         guard let flagIndex = args.firstIndex(of: "--transcribe"), args.count > flagIndex + 1 else { return false }
         let engineFlags = ["--cohere-nano", "--ultra"]
-        let supportedFlags = Set(["--transcribe", "--lang"] + engineFlags)
+        let supportedFlags = Set(["--transcribe", "--lang", "--incremental"] + engineFlags)
         guard args.dropFirst().filter({ $0.hasPrefix("--") }).allSatisfy(supportedFlags.contains),
               engineFlags.filter(args.contains).count <= 1 else {
-            fputs("Use --transcribe file.wav [--cohere-nano|--ultra] [--lang en|es|auto]\n", stderr)
+            fputs("Use --transcribe file.wav [--cohere-nano|--ultra] [--incremental] [--lang en|es|auto]\n", stderr)
             exit(2)
         }
         let fileURL = URL(fileURLWithPath: args[flagIndex + 1])
         let engine: Engine = args.contains("--cohere-nano") ? .cohereTranscribe2Nano : .parakeetUltra
+        let incremental = args.contains("--incremental")
         let language = args.firstIndex(of: "--lang").flatMap { args.indices.contains($0 + 1) ? DictationLanguage(rawValue: args[$0 + 1]) : nil } ?? .auto
 
         Task {
@@ -190,10 +191,42 @@ enum SelfTest {
                 print("prepare(\(engine.rawValue)): \(ContinuousClock.now - clock)")
                 let samples = try AudioConverter().resampleAudioFile(fileURL)
                 print("audio: \(Double(samples.count) / AudioRecorder.sampleRate)s")
-                clock = ContinuousClock.now
-                let text = try await transcriber.transcribe(samples, language: language)
-                print("transcribe: \(ContinuousClock.now - clock)")
-                print("text: \(text)")
+                if incremental {
+                    // Warmup 1s so first-run Metal shader compilation doesn't skew comparison.
+                    _ = try await transcriber.transcribe(Array(samples.prefix(16000)), language: language)
+                    let router = AutoTranscriber(nano: transcriber, ultra: transcriber)
+                    try await router.prepare()
+
+                    // 1. Baseline: full-audio batch after stop.
+                    clock = ContinuousClock.now
+                    let baseline = try await router.transcribeAuto(samples, language: language)
+                    let baselineDuration = ContinuousClock.now - clock
+                    print("baseline_transcribe: \(baselineDuration)")
+
+                    // 2. Incremental: feed 100ms packets in real-time pace, then measure stop-to-text latency.
+                    let session = IncrementalBatchTranscriber(router: router, language: language)
+                    let packetSize = 1600 // 100 ms at 16 kHz
+                    var offset = 0
+                    while offset < samples.count {
+                        let end = min(offset + packetSize, samples.count)
+                        await session.append(Array(samples[offset..<end]))
+                        offset = end
+                        // Yield briefly so background chunk tasks execute during recording just like real-time speech.
+                        try await Task.sleep(for: .milliseconds(20))
+                    }
+                    clock = ContinuousClock.now
+                    let inc = try await session.finish(fallbackAudio: RecordedAudio(samples: samples))
+                    let incDuration = ContinuousClock.now - clock
+                    let bgChunks = await session.backgroundChunkCount
+                    print("incremental_stop_to_text: \(incDuration) (background_chunks=\(bgChunks))")
+                    print("baseline_text: \(baseline.text)")
+                    print("incremental_text: \(inc.text)")
+                } else {
+                    clock = ContinuousClock.now
+                    let text = try await transcriber.transcribe(samples, language: language)
+                    print("transcribe: \(ContinuousClock.now - clock)")
+                    print("text: \(text)")
+                }
                 exit(0)
             } catch {
                 print("selftest error: \(error)")

@@ -46,7 +46,9 @@ final class DictationController: ObservableObject {
 
     private enum RecordingMode { case hold, handsFree }
 
-    @Published var phase: Phase = .loadingModel
+    @Published var phase: Phase = .loadingModel {
+        didSet { updateHotkeyUserInteractionMonitoring() }
+    }
     @Published var lastTranscription = ""
     @Published var lastTranscriptionMeta: TranscriptionMetadata?
     @Published private(set) var dictationHistory: [DictationHistoryEntry] = []
@@ -80,6 +82,7 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedMode != newValue else { return }
             storedMode = newValue
             defaults.dictationMode = newValue
+            updateHotkeyUserInteractionMonitoring()
             if newValue == .live { BunuviTips.recordLiveModeUsed() }
             prepareCurrentEngine()
         }
@@ -109,6 +112,9 @@ final class DictationController: ObservableObject {
             guard canEditSettings, storedVoiceIsolation != newValue else { return }
             storedVoiceIsolation = newValue
             defaults.voiceIsolationEnabled = newValue
+            if modelReady {
+                recorder.warmUp(voiceIsolation: newValue)
+            }
         }
     }
     var historyLimit: DictationHistoryLimit {
@@ -160,6 +166,9 @@ final class DictationController: ObservableObject {
     private var liveTask: Task<String, Error>?
     private var liveInput: AsyncThrowingStream<[Float], Error>.Continuation?
     private var liveSessionID: UUID?
+    private var batchTranscriber: IncrementalBatchTranscriber?
+    private var batchInput: AsyncStream<[Float]>.Continuation?
+    private var batchFeedTask: Task<Void, Never>?
     private var liveInsertion: (any LiveInsertionSession)?
     private var liveSegments = LiveTranscriptSegments()
     private var liveInsertionGeneration = 0
@@ -168,11 +177,14 @@ final class DictationController: ObservableObject {
     private var silenceMonitorTask: Task<Void, Never>?
     private var lastSpeechActivity: ContinuousClock.Instant?
     private var stopTailTask: Task<Void, Never>?
+    private var startRecordingTask: Task<Bool, Never>?
+    private var recordingSessionID = UUID()
     private var recordingMode: RecordingMode?
     private var hasStarted = false
     private var hotkeyIsRunning = false
 
-    nonisolated static let defaultStopTailDuration: Duration = .milliseconds(350)
+    nonisolated static let defaultStopTailDuration: Duration = .milliseconds(250)
+    nonisolated static let bluetoothStopTailDuration: Duration = .milliseconds(450)
     nonisolated static let defaultSilenceTimeout: Duration = .seconds(60)
     nonisolated static let silenceLevelThreshold: Float = 0.04
     private static let minimumSamples = Int(AudioRecorder.sampleRate * 0.3)
@@ -233,12 +245,14 @@ final class DictationController: ObservableObject {
         hotkey.onShortcutCaptured = { [weak self] in self?.finishShortcutCapture($0) }
         hotkey.onPaste = { TextInserter.restorePendingClipboardAfterPaste() }
         hotkey.onUserInteraction = { [weak self] in self?.beginLiveInsertionSegment() }
+        updateHotkeyUserInteractionMonitoring()
         correctionMonitor.onLearned = { [weak self] in self?.overlay.flash("Saved \"\($0)\"") }
 
         refreshPermissions()
         permissionMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                let granted = self.map { $0.accessibilityGranted && $0.microphoneGranted } ?? false
+                do { try await Task.sleep(for: granted ? .seconds(2) : .seconds(1)) } catch { return }
                 self?.refreshPermissions()
             }
         }
@@ -438,8 +452,15 @@ final class DictationController: ObservableObject {
             self.usingEuropeanOnlyFallback = failure == nil && europeanOnlyFallback
             self.lastError = failure
             self.phase = .idle
-            if failure == nil { self.syncVocabularyToEngines() }
+            if failure == nil {
+                self.syncVocabularyToEngines()
+                self.recorder.warmUp(voiceIsolation: self.storedVoiceIsolation)
+            }
         }
+    }
+
+    private func updateHotkeyUserInteractionMonitoring() {
+        hotkey.monitorsUserInteraction = (storedMode == .live) && (phase == .recording || phase == .transcribing)
     }
 
     private func syncVocabularyToEngines() {
@@ -453,7 +474,9 @@ final class DictationController: ObservableObject {
             return
         }
         guard modelReady else { overlay.flash("Open Bunuvi to retry setup"); return }
-        refreshPermissions()
+        if !microphoneGranted || !accessibilityGranted {
+            refreshPermissions()
+        }
         guard microphoneGranted, accessibilityGranted else {
             Log.app.error("dictation permission missing")
             overlay.flash("Open Bunuvi to enable dictation permissions")
@@ -462,6 +485,8 @@ final class DictationController: ObservableObject {
         do {
             correctionMonitor.stop()
             liveTranscription = ""
+            let options: AudioCaptureOptions
+            let onSamples: (@Sendable ([Float]) -> Void)?
             if self.mode == .live {
                 resetLiveInsertion()
                 liveSegments = LiveTranscriptSegments()
@@ -489,28 +514,66 @@ final class DictationController: ObservableObject {
                         throw error
                     }
                 }
-                let liveOptions = AudioCaptureOptions(
+                options = AudioCaptureOptions(
                     persistToDisk: false,
                     maxDurationSeconds: nil,
                     voiceIsolation: storedVoiceIsolation
                 )
-                try recorder.start(options: liveOptions) { samples in
+                onSamples = { samples in
                     if case .dropped = input.yield(samples) {
                         input.finish(throwing: TranscriberError.inferenceFailed("Streaming could not keep up with microphone audio; stopped rather than dropping samples."))
                     }
                 }
             } else {
-                let batchOptions = AudioCaptureOptions(
+                options = AudioCaptureOptions(
                     persistToDisk: true,
                     maxDurationSeconds: AudioRecorder.maxRecordingDurationSeconds,
                     voiceIsolation: storedVoiceIsolation
                 )
-                try recorder.start(options: batchOptions, onSamples: nil)
+                let session = IncrementalBatchTranscriber(router: autoTranscriber, language: language)
+                let (stream, input) = AsyncStream<[Float]>.makeStream()
+                batchTranscriber = session
+                batchInput = input
+                batchFeedTask = Task {
+                    for await samples in stream {
+                        await session.append(samples)
+                    }
+                }
+                onSamples = { samples in
+                    input.yield(samples)
+                }
             }
-            lastError = nil
-            recordingMode = mode
-            phase = .recording
-            overlay.show(phase: .recording, live: self.mode == .live)
+
+            let sessionID = UUID()
+            recordingSessionID = sessionID
+            if recorder.prefersAsyncLifecycle {
+                lastError = nil
+                recordingMode = mode
+                phase = .recording
+                overlay.show(phase: .recording, live: self.mode == .live)
+                startRecordingTask = Task { @MainActor [weak self] in
+                    guard let self else { return false }
+                    do {
+                        try await self.recorder.startAsync(options: options, onSamples: onSamples)
+                        return true
+                    } catch {
+                        guard self.recordingSessionID == sessionID else { return false }
+                        Log.app.error("recorder start failed: \(error.localizedDescription, privacy: .public)")
+                        self.lastError = error.localizedDescription
+                        self.recordingLimitTask?.cancel(); self.recordingLimitTask = nil
+                        self.recordingMode = nil
+                        self.discardLiveRecording(message: "Cannot start: \(error.localizedDescription)")
+                        return false
+                    }
+                }
+            } else {
+                startRecordingTask = nil
+                try recorder.start(options: options, onSamples: onSamples)
+                lastError = nil
+                recordingMode = mode
+                phase = .recording
+                overlay.show(phase: .recording, live: self.mode == .live)
+            }
             if self.mode == .standard {
                 recordingLimitTask = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(AudioRecorder.maxRecordingDurationSeconds)) } catch { return }
@@ -591,7 +654,9 @@ final class DictationController: ObservableObject {
         overlay.show(phase: .transcribing)
 
         if immediate || stopTailDuration <= .zero { finalizeStoppedRecording(); return }
-        let tail = stopTailDuration
+        let tail = recorder.isUsingBluetoothInput
+            ? max(stopTailDuration, Self.bluetoothStopTailDuration)
+            : stopTailDuration
         stopTailTask?.cancel()
         stopTailTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: tail)
@@ -634,7 +699,25 @@ final class DictationController: ObservableObject {
     }
 
     private func finalizeStoppedRecording() {
+        if recorder.prefersAsyncLifecycle {
+            let pendingStart = startRecordingTask
+            startRecordingTask = nil
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let pendingStart {
+                    let started = await pendingStart.value
+                    guard started else { return }
+                }
+                let recording = await self.recorder.stopRecordingAsync()
+                self.completeStoppedRecording(recording)
+            }
+            return
+        }
         let recording = recorder.stopRecording()
+        completeStoppedRecording(recording)
+    }
+
+    private func completeStoppedRecording(_ recording: RecordedAudio) {
         guard recording.sampleCount >= Self.minimumSamples else {
             Log.app.info("discarding: only \(recording.sampleCount, privacy: .public) samples")
             discardLiveRecording()
@@ -647,6 +730,9 @@ final class DictationController: ObservableObject {
         }
         liveInput?.finish(); liveInput = nil
         let streamingTask = liveTask; liveTask = nil
+        batchInput?.finish(); batchInput = nil
+        let activeBatchSession = batchTranscriber; batchTranscriber = nil
+        let activeBatchFeed = batchFeedTask; batchFeedTask = nil
         let router = autoTranscriber, liveModelName = activeLiveModelName
         let selectedLanguage = language
 
@@ -662,7 +748,15 @@ final class DictationController: ObservableObject {
                         ? .single(selectedLanguage)
                         : detected
                 } else {
-                    let outcome = try await router.transcribeAuto(recording, language: selectedLanguage)
+                    if let activeBatchFeed {
+                        await activeBatchFeed.value
+                    }
+                    let outcome: TranscriptionOutcome
+                    if let activeBatchSession {
+                        outcome = try await activeBatchSession.finish(fallbackAudio: recording)
+                    } else {
+                        outcome = try await router.transcribeAuto(recording, language: selectedLanguage)
+                    }
                     rawText = outcome.text
                     usedModelName = outcome.engine.shortDisplayName
                     detectedLanguage = outcome.detectedLanguage
@@ -675,11 +769,11 @@ final class DictationController: ObservableObject {
                     phase = .idle; resetLiveInsertion(); overlay.flash("No speech recognized"); return
                 }
                 let meta = TranscriptionMetadata(detectedLanguage: detectedLanguage)
-                recordTranscriptionResult(text, meta: meta)
                 lastError = nil
-                BunuviTips.recordDictationCompleted(mode: streamingTask != nil ? .live : .standard)
 
                 if streamingTask != nil {
+                    recordTranscriptionResult(text, meta: meta)
+                    BunuviTips.recordDictationCompleted(mode: .live)
                     await liveRebindTask?.value
                     let delivered = await deliverLiveTranscription(text)
                     let destination = liveInsertion?.destination, segmentText = liveSegments.currentText
@@ -696,6 +790,8 @@ final class DictationController: ObservableObject {
                 }
                 phase = .idle
                 deliverBatchText(text)
+                recordTranscriptionResult(text, meta: meta)
+                BunuviTips.recordDictationCompleted(mode: .standard)
             } catch {
                 liveSessionID = nil; resetLiveInsertion()
                 Log.asr.error("transcription failed: \(error.localizedDescription, privacy: .public)")
@@ -737,6 +833,12 @@ final class DictationController: ObservableObject {
         resetLiveInsertion()
         liveInput?.finish(throwing: CancellationError()); liveInput = nil
         task?.cancel()
+        batchInput?.finish(); batchInput = nil
+        batchFeedTask?.cancel(); batchFeedTask = nil
+        if let activeBatch = batchTranscriber {
+            batchTranscriber = nil
+            Task { await activeBatch.cancel() }
+        }
         phase = task == nil ? .idle : .transcribing
         if let message { overlay.flash(message) } else { overlay.hide() }
         if let task {
@@ -746,7 +848,13 @@ final class DictationController: ObservableObject {
 
     private func streamingFailed(_ error: Error, sessionID: UUID) {
         guard liveSessionID == sessionID, phase == .recording else { return }
-        _ = recorder.stopRecording()
+        startRecordingTask = nil
+        if recorder.prefersAsyncLifecycle {
+            let activeRecorder = recorder
+            Task { _ = await activeRecorder.stopRecordingAsync() }
+        } else {
+            _ = recorder.stopRecording()
+        }
         recordingLimitTask?.cancel(); recordingLimitTask = nil; recordingMode = nil
         stopSilenceMonitor()
         liveInput?.finish(throwing: error); liveInput = nil; liveTask = nil; liveSessionID = nil

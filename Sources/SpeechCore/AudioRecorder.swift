@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreAudio
 import Foundation
 
 /// Completed audio capture backed either by a temporary `.f32` file on disk
@@ -87,40 +88,72 @@ package struct AudioCaptureOptions: Sendable, Equatable {
 package protocol DictationAudioRecording: AnyObject {
     var peak: Float { get }
     var levelPublisher: AnyPublisher<Float, Never> { get }
+    var prefersAsyncLifecycle: Bool { get }
+    var isUsingBluetoothInput: Bool { get }
+    func warmUp(voiceIsolation: Bool)
     func start(onSamples: (@Sendable ([Float]) -> Void)?) throws
     func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws
+    func startAsync(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) async throws
     func stop() -> [Float]
     func stopRecording() -> RecordedAudio
+    func stopRecordingAsync() async -> RecordedAudio
 }
 
 package extension DictationAudioRecording {
+    var prefersAsyncLifecycle: Bool { false }
+    var isUsingBluetoothInput: Bool { false }
+    func warmUp(voiceIsolation: Bool) {}
+
     func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws {
         try start(onSamples: onSamples)
+    }
+
+    func startAsync(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) async throws {
+        try start(options: options, onSamples: onSamples)
     }
 
     func stopRecording() -> RecordedAudio {
         RecordedAudio(samples: stop())
     }
+
+    func stopRecordingAsync() async -> RecordedAudio {
+        stopRecording()
+    }
 }
 
 /// Captures microphone audio as 16 kHz mono Float32 samples streamed to a temporary `.f32` file on disk.
-package final class AudioRecorder: ObservableObject, DictationAudioRecording {
-    package init() {}
+/// Keeps an `AVAudioEngine` pre-warmed on a dedicated serial queue and rebuilds it only when the
+/// system default input device, audio route, or voice-isolation setting changes.
+package final class AudioRecorder: ObservableObject, DictationAudioRecording, @unchecked Sendable {
     @Published package var level: Float = 0
     package var levelPublisher: AnyPublisher<Float, Never> { $level.eraseToAnyPublisher() }
+    package var prefersAsyncLifecycle: Bool { true }
+    package var isUsingBluetoothInput: Bool { lock.withLock { activeInputIsBluetooth } }
 
     package static let sampleRate = 16_000.0
     package static let tapBufferSize: AVAudioFrameCount = 1024
     package static let maxRecordingDurationSeconds = 3600 // 1 hour cap
-    private static let maxSamples = Int(sampleRate) * maxRecordingDurationSeconds
     private static let diskFlushSampleThreshold = Int(sampleRate) // flush ~1 s (64 KB) chunks
+    private static let levelPublishIntervalNs: UInt64 = 50_000_000 // ~20 Hz UI level updates
 
     package private(set) var peak: Float = 0
 
-    private let engine = AVAudioEngine()
+    private static let engineQueueKey = DispatchSpecificKey<Void>()
+
+    private let engineQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-engine", qos: .userInteractive)
+    private let writerQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-writer", qos: .utility)
     private let lock = NSLock()
     private let converterLock = NSLock()
-    private let writerQueue = DispatchQueue(label: "dev.elyager.bunuvi.audio-writer", qos: .utility)
+
+    // Owned exclusively by `engineQueue`.
+    private var engine: AVAudioEngine?
+    private var engineVoiceIsolation: Bool?
+    private var engineDeviceID: AudioDeviceID?
+    private var needsEngineRebuild = false
+    private var isRecording = false
+    private var configChangeObserver: NSObjectProtocol?
+    private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
+
     private var sampleCount = 0
     private var persistToDisk = true
     private var maxSamples: Int? = Int(sampleRate) * maxRecordingDurationSeconds
@@ -130,11 +163,26 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
     private var writeFailed = false
     private var converter: AVAudioConverter?
     private var onSamples: (@Sendable ([Float]) -> Void)?
+    private var lastLevelPublishUptimeNs: UInt64 = 0
+    private var activeInputIsBluetooth = false
     private let targetFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false
     )!
 
+    package init() {
+        engineQueue.setSpecific(key: Self.engineQueueKey, value: ())
+        installDefaultInputDeviceListener()
+    }
+
     deinit {
+        removeDefaultInputDeviceListener()
+        if DispatchQueue.getSpecific(key: Self.engineQueueKey) != nil {
+            teardownEngineOnQueue()
+        } else {
+            engineQueue.sync {
+                teardownEngineOnQueue()
+            }
+        }
         writerQueue.sync {
             try? recordingFileHandle?.close()
             recordingFileHandle = nil
@@ -145,11 +193,64 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         }
     }
 
+    package func warmUp(voiceIsolation: Bool) {
+        engineQueue.async { [weak self] in
+            guard let self, !self.isRecording else { return }
+            let start = ContinuousClock.now
+            do {
+                _ = try self.ensurePreparedEngineOnQueue(voiceIsolation: voiceIsolation, forceRebuild: false)
+                Log.audio.info("warm-up ready (voiceIsolation=\(voiceIsolation, privacy: .public)) in \(String(describing: ContinuousClock.now - start), privacy: .public)")
+            } catch {
+                Log.audio.error("warm-up failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     package func start(onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
         try start(options: .batch, onSamples: onSamples)
     }
 
     package func start(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)? = nil) throws {
+        try engineQueue.sync {
+            try startOnQueue(options: options, onSamples: onSamples)
+        }
+    }
+
+    package func startAsync(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)? = nil) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            engineQueue.async {
+                do {
+                    try self.startOnQueue(options: options, onSamples: onSamples)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    package func stop() -> [Float] {
+        let recording = stopRecording()
+        return (try? recording.loadSamples()) ?? []
+    }
+
+    package func stopRecording() -> RecordedAudio {
+        engineQueue.sync {
+            stopRecordingOnQueue()
+        }
+    }
+
+    package func stopRecordingAsync() async -> RecordedAudio {
+        await withCheckedContinuation { continuation in
+            engineQueue.async {
+                let recording = self.stopRecordingOnQueue()
+                continuation.resume(returning: recording)
+            }
+        }
+    }
+
+    private func startOnQueue(options: AudioCaptureOptions, onSamples: (@Sendable ([Float]) -> Void)?) throws {
+        let startTime = ContinuousClock.now
         var newTempURL: URL?
         var newHandle: FileHandle?
         if options.persistToDisk {
@@ -184,49 +285,131 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             maxSamples = resolvedMaxSamples
             pendingWriteSamples.removeAll(keepingCapacity: false)
             peak = 0
+            lastLevelPublishUptimeNs = 0
             self.onSamples = onSamples
         }
 
-        let input = engine.inputNode
-        if input.isVoiceProcessingEnabled != options.voiceIsolation {
+        do {
+            try startEngineOnQueue(voiceIsolation: options.voiceIsolation, onSamples: onSamples, forceRebuild: false)
+        } catch {
+            // If a previously warmed engine became stale (e.g. after sleep or Bluetooth reconnect),
+            // rebuild once before failing.
+            Log.audio.info("start failed on warm engine (\(error.localizedDescription, privacy: .public)); rebuilding")
             do {
-                try input.setVoiceProcessingEnabled(options.voiceIsolation)
-                Log.audio.info("voice isolation \(options.voiceIsolation ? "enabled" : "disabled", privacy: .public)")
+                try startEngineOnQueue(voiceIsolation: options.voiceIsolation, onSamples: onSamples, forceRebuild: true)
             } catch {
-                Log.audio.error("could not set voice isolation=\(options.voiceIsolation, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                teardownEngineOnQueue()
+                converterLock.withLock { converter = nil }
+                lock.withLock { self.onSamples = nil }
+                cleanupTempFileSync()
+                throw error
             }
         }
+
+        isRecording = true
+        Log.audio.info("start completed in \(String(describing: ContinuousClock.now - startTime), privacy: .public)")
+    }
+
+    private func startEngineOnQueue(
+        voiceIsolation: Bool,
+        onSamples: (@Sendable ([Float]) -> Void)?,
+        forceRebuild: Bool
+    ) throws {
+        let activeEngine = try ensurePreparedEngineOnQueue(voiceIsolation: voiceIsolation, forceRebuild: forceRebuild)
+        let input = activeEngine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
         Log.audio.info("start: input format \(inputFormat.sampleRate, privacy: .public)Hz \(inputFormat.channelCount, privacy: .public)ch")
         guard inputFormat.sampleRate > 0 else {
-            cleanupTempFileSync()
             throw NSError(domain: "Bunuvi", code: 1, userInfo: [NSLocalizedDescriptionKey: "No audio input device"])
         }
-        converterLock.withLock { converter = AVAudioConverter(from: inputFormat, to: targetFormat) }
+        converterLock.withLock { converter = Self.makeConverter(from: inputFormat, to: targetFormat) }
 
-        input.installTap(onBus: 0, bufferSize: Self.tapBufferSize, format: inputFormat) { [weak self] buffer, _ in
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: Self.tapBufferSize, format: nil) { [weak self] buffer, _ in
             self?.process(buffer, onSamples: onSamples)
         }
-        engine.prepare()
         do {
-            try engine.start()
+            try activeEngine.start()
         } catch {
             input.removeTap(onBus: 0)
-            converterLock.withLock { converter = nil }
-            lock.withLock { self.onSamples = nil }
-            cleanupTempFileSync()
+            activeEngine.stop()
             throw error
         }
     }
 
-    package func stop() -> [Float] {
-        let recording = stopRecording()
-        return (try? recording.loadSamples()) ?? []
+    private func ensurePreparedEngineOnQueue(voiceIsolation: Bool, forceRebuild: Bool) throws -> AVAudioEngine {
+        let currentDeviceID = Self.defaultInputDeviceID()
+        let isBluetooth = Self.isBluetoothDevice(currentDeviceID)
+        lock.withLock { activeInputIsBluetooth = isBluetooth }
+        if !forceRebuild,
+           !needsEngineRebuild,
+           let existing = engine,
+           engineVoiceIsolation == voiceIsolation,
+           engineDeviceID == currentDeviceID,
+           existing.inputNode.outputFormat(forBus: 0).sampleRate > 0 {
+            return existing
+        }
+
+        teardownEngineOnQueue()
+        let newEngine = AVAudioEngine()
+        let input = newEngine.inputNode
+        if voiceIsolation {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                Log.audio.info("voice isolation enabled")
+            } catch {
+                Log.audio.error("could not set voice isolation=true: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        guard input.outputFormat(forBus: 0).sampleRate > 0 else {
+            throw NSError(domain: "Bunuvi", code: 1, userInfo: [NSLocalizedDescriptionKey: "No audio input device"])
+        }
+        newEngine.prepare()
+
+        engine = newEngine
+        engineVoiceIsolation = voiceIsolation
+        engineDeviceID = currentDeviceID
+        needsEngineRebuild = false
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: newEngine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.engineQueue.async { [weak self] in
+                guard let self else { return }
+                self.needsEngineRebuild = true
+                if !self.isRecording {
+                    self.teardownEngineOnQueue()
+                }
+            }
+        }
+        return newEngine
     }
 
-    package func stopRecording() -> RecordedAudio {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+    private func teardownEngineOnQueue() {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configChangeObserver = nil
+        }
+        if let existing = engine {
+            existing.inputNode.removeTap(onBus: 0)
+            existing.stop()
+            engine = nil
+        }
+        engineVoiceIsolation = nil
+        engineDeviceID = nil
+    }
+
+    private func stopRecordingOnQueue() -> RecordedAudio {
+        let stopStart = ContinuousClock.now
+        if let activeEngine = engine {
+            activeEngine.inputNode.removeTap(onBus: 0)
+            activeEngine.stop()
+            if needsEngineRebuild {
+                teardownEngineOnQueue()
+            }
+        }
+        isRecording = false
 
         let flushed = flushConverter()
         let (callback, acceptedFlush, remainingToWrite, recordedCount, recordedPeak, wasPersisting) = lock.withLock {
@@ -255,7 +438,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             return (url, didFail)
         }
 
-        Log.audio.info("stop: \(recordedCount, privacy: .public) samples (\(Double(recordedCount) / Self.sampleRate, format: .fixed(precision: 2), privacy: .public)s), peak \(recordedPeak, format: .fixed(precision: 4), privacy: .public)")
+        Log.audio.info("stop: \(recordedCount, privacy: .public) samples (\(Double(recordedCount) / Self.sampleRate, format: .fixed(precision: 2), privacy: .public)s), peak \(recordedPeak, format: .fixed(precision: 4), privacy: .public) in \(String(describing: ContinuousClock.now - stopStart), privacy: .public)")
 
         if !wasPersisting {
             if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
@@ -266,6 +449,82 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
             return RecordedAudio(samples: [])
         }
         return RecordedAudio(fileURL: fileURL!, sampleCount: recordedCount, ownsFile: true)
+    }
+
+    private func installDefaultInputDeviceListener() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.needsEngineRebuild = true
+            if !self.isRecording {
+                let previousVI = self.engineVoiceIsolation
+                self.teardownEngineOnQueue()
+                if let previousVI {
+                    _ = try? self.ensurePreparedEngineOnQueue(voiceIsolation: previousVI, forceRebuild: true)
+                }
+            }
+        }
+        defaultDeviceListener = listener
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            engineQueue,
+            listener
+        )
+    }
+
+    private func removeDefaultInputDeviceListener() {
+        guard let listener = defaultDeviceListener else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            engineQueue,
+            listener
+        )
+        defaultDeviceListener = nil
+    }
+
+    private static func defaultInputDeviceID() -> AudioDeviceID? {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
+    }
+
+    private static func isBluetoothDevice(_ deviceID: AudioDeviceID?) -> Bool {
+        guard let deviceID else { return false }
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport)
+        guard status == noErr else { return false }
+        return transport == kAudioDeviceTransportTypeBluetooth
+            || transport == kAudioDeviceTransportTypeBluetoothLE
     }
 
     private func cleanupTempFileSync() {
@@ -341,12 +600,27 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         }
     }
 
+    package static func makeConverter(from inputFormat: AVAudioFormat, to targetFormat: AVAudioFormat) -> AVAudioConverter? {
+        guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else { return nil }
+        // VoiceProcessingIO on Bluetooth/AirPods exposes a multi-channel discrete layout (e.g. 3ch)
+        // whose default AVAudioConverter channelMap is [-1] (silence) when converting to mono.
+        if converter.channelMap.contains(where: { $0.intValue < 0 }) {
+            converter.channelMap = [0]
+            Log.audio.info("remapped discrete \(inputFormat.channelCount, privacy: .public)ch input to channel 0")
+        }
+        return converter
+    }
+
     private func process(_ buffer: AVAudioPCMBuffer, onSamples: (@Sendable ([Float]) -> Void)?) {
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * (Self.sampleRate / buffer.format.sampleRate)) + 16
+        guard buffer.format.sampleRate > 0 else { return }
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * (Self.sampleRate / buffer.format.sampleRate))) + 16
         guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
 
         var error: NSError?
         let ok: Bool = converterLock.withLock {
+            if converter == nil || converter?.inputFormat != buffer.format {
+                converter = Self.makeConverter(from: buffer.format, to: targetFormat)
+            }
             guard let converter else { return false }
             var consumed = false
             converter.convert(to: out, error: &error) { _, status in
@@ -358,10 +632,19 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording {
         guard ok, error == nil, let channel = out.floatChannelData, out.frameLength > 0 else { return }
 
         let chunk = UnsafeBufferPointer(start: channel[0], count: Int(out.frameLength))
-        let (accepted, toFlush) = lock.withLock { appendLocked(chunk, forceFlush: false) }
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let (accepted, toFlush, shouldPublishLevel) = lock.withLock { () -> ([Float], [Float], Bool) in
+            let (acc, flush) = appendLocked(chunk, forceFlush: false)
+            let publish = nowNs &- lastLevelPublishUptimeNs >= Self.levelPublishIntervalNs
+            if publish { lastLevelPublishUptimeNs = nowNs }
+            return (acc, flush, publish)
+        }
         if !toFlush.isEmpty { enqueueDiskWrite(toFlush) }
         if !accepted.isEmpty { onSamples?(accepted) }
-        let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(chunk.count))
-        DispatchQueue.main.async { self.level = min(1, rms * 12) }
+        if shouldPublishLevel {
+            let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(chunk.count))
+            let scaled = min(1, rms * 12)
+            DispatchQueue.main.async { self.level = scaled }
+        }
     }
 }
