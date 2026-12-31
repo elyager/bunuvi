@@ -6,6 +6,16 @@
     <description><![CDATA[Updates for Bunuvi]]></description>
     <language>en</language>
     <item>
+      <title>Version 0.3.5</title>
+      <pubDate>Thu, 31 Dec 2026 02:15:37 GMT</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>0.3.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.3.5</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Simplify menu bar panel, Settings, My Words, and onboarding UI copy</li><li>Fix silent dictation capture on AirPods/Bluetooth microphones when Voice Isolation is enabled</li></ul>]]></description>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.3.5/Bunuvi-0.3.5-arm64.dmg" sparkle:edSignature="qB15vs/Xqrrqgn7u2XEAiREuu9lBXYxaB94M2HK1y4Lj4HIi4xy+eedWXowr6e2tRjPZ/s5OwOP2VL9wPp+QBg==" length="12997577" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.3.4</title>
       <pubDate>Thu, 31 Dec 2026 00:30:34 GMT</pubDate>
       <sparkle:version>14</sparkle:version>
