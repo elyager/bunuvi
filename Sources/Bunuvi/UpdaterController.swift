@@ -22,8 +22,13 @@ final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate {
     var versionSummary: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        if !short.isEmpty && !build.isEmpty { return "Version \(short) (\(build))" }
-        return short.isEmpty ? "Development build" : "Version \(short)"
+        if !short.isEmpty && !build.isEmpty { return "v\(short) (\(build))" }
+        return short.isEmpty ? "Dev" : "v\(short)"
+    }
+
+    var shortVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return short.isEmpty ? "Dev" : "v\(short)"
     }
 
     override init() {

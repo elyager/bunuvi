@@ -148,6 +148,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
     // Owned exclusively by `engineQueue`.
     private var engine: AVAudioEngine?
     private var engineVoiceIsolation: Bool?
+    private var requestedVoiceIsolation: Bool?
     private var engineDeviceID: AudioDeviceID?
     private var needsEngineRebuild = false
     private var isRecording = false
@@ -337,14 +338,19 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         }
     }
 
+    package static func effectiveVoiceIsolation(requested: Bool, isBluetooth: Bool) -> Bool {
+        requested && !isBluetooth
+    }
+
     private func ensurePreparedEngineOnQueue(voiceIsolation: Bool, forceRebuild: Bool) throws -> AVAudioEngine {
         let currentDeviceID = Self.defaultInputDeviceID()
         let isBluetooth = Self.isBluetoothDevice(currentDeviceID)
+        let effectiveVoiceIsolation = Self.effectiveVoiceIsolation(requested: voiceIsolation, isBluetooth: isBluetooth)
         lock.withLock { activeInputIsBluetooth = isBluetooth }
         if !forceRebuild,
            !needsEngineRebuild,
            let existing = engine,
-           engineVoiceIsolation == voiceIsolation,
+           engineVoiceIsolation == effectiveVoiceIsolation,
            engineDeviceID == currentDeviceID,
            existing.inputNode.outputFormat(forBus: 0).sampleRate > 0 {
             return existing
@@ -353,13 +359,15 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         teardownEngineOnQueue()
         let newEngine = AVAudioEngine()
         let input = newEngine.inputNode
-        if voiceIsolation {
+        if effectiveVoiceIsolation {
             do {
                 try input.setVoiceProcessingEnabled(true)
                 Log.audio.info("voice isolation enabled")
             } catch {
                 Log.audio.error("could not set voice isolation=true: \(error.localizedDescription, privacy: .public)")
             }
+        } else if voiceIsolation && isBluetooth {
+            Log.audio.info("skipping VoiceProcessingIO on Bluetooth input to avoid silent capture")
         }
         guard input.outputFormat(forBus: 0).sampleRate > 0 else {
             throw NSError(domain: "Bunuvi", code: 1, userInfo: [NSLocalizedDescriptionKey: "No audio input device"])
@@ -367,7 +375,8 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         newEngine.prepare()
 
         engine = newEngine
-        engineVoiceIsolation = voiceIsolation
+        engineVoiceIsolation = effectiveVoiceIsolation
+        requestedVoiceIsolation = voiceIsolation
         engineDeviceID = currentDeviceID
         needsEngineRebuild = false
         configChangeObserver = NotificationCenter.default.addObserver(
@@ -461,7 +470,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
             guard let self else { return }
             self.needsEngineRebuild = true
             if !self.isRecording {
-                let previousVI = self.engineVoiceIsolation
+                let previousVI = self.requestedVoiceIsolation
                 self.teardownEngineOnQueue()
                 if let previousVI {
                     _ = try? self.ensurePreparedEngineOnQueue(voiceIsolation: previousVI, forceRebuild: true)

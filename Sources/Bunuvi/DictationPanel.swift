@@ -51,7 +51,7 @@ struct DictationPanel: View {
             }
             Divider()
             HStack {
-                Label("On-device dictation", systemImage: "lock.shield")
+                Text(updater.shortVersion)
                     .foregroundStyle(Color.bunuviSecondaryText)
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
@@ -84,16 +84,31 @@ struct DictationPanel: View {
             DictationSettings(
                 controller: controller,
                 updater: updater,
-                words: { controller.cancelShortcutCapture(); page = .words },
                 showOnboarding: onShowOnboarding,
                 checkForUpdates: onCheckForUpdates
             )
         case .words:
-            VStack(alignment: .leading, spacing: 16) {
-                Text("My words").font(.headline)
-                MyWordsView(dictionary: controller.dictionary)
-            }
+            MyWordsView(
+                dictionary: controller.dictionary,
+                teachWordShortcut: controller.teachWordShortcut.displayName
+            )
         }
+    }
+
+    private var headerTitle: String {
+        switch page {
+        case .home: "Bunuvi"
+        case .settings: "Settings"
+        case .words: "My words"
+        }
+    }
+
+    private var isReadyStatus: Bool {
+        controller.phase == .idle
+            && controller.lastError == nil
+            && controller.microphoneGranted
+            && controller.accessibilityGranted
+            && controller.modelReady
     }
 
     private var header: some View {
@@ -105,11 +120,18 @@ struct DictationPanel: View {
                 .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Bunuvi").font(.system(size: 17, weight: .semibold))
-                Text(status)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.bunuviSecondaryText)
-                    .accessibilityIdentifier("dictation-status")
+                Text(headerTitle).font(.system(size: 17, weight: .semibold))
+                HStack(spacing: 5) {
+                    if isReadyStatus {
+                        Circle()
+                            .fill(Color.bunuviAccent)
+                            .frame(width: 6, height: 6)
+                    }
+                    Text(status)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.bunuviSecondaryText)
+                        .accessibilityIdentifier("dictation-status")
+                }
             }
             Spacer()
             if page == .home {
@@ -128,26 +150,26 @@ struct DictationPanel: View {
 
     private var status: String {
         switch controller.phase {
-        case .loadingModel: "Preparing dictation…"
+        case .loadingModel: "Preparing…"
         case .recording: controller.mode == .live ? "Streaming…" : "Listening…"
         case .transcribing: "Transcribing…"
         case .idle:
             if controller.lastError != nil { "Needs attention" }
-            else if !controller.microphoneGranted || !controller.accessibilityGranted { "Finish setup below" }
-            else { controller.modelReady ? "Ready to dictate" : "Preparing dictation…" }
+            else if !controller.microphoneGranted || !controller.accessibilityGranted { "Finish setup" }
+            else { controller.modelReady ? "Ready" : "Preparing…" }
         }
     }
 
     private var permissions: some View {
         VStack(spacing: 12) {
             if !controller.microphoneGranted {
-                permissionRow("Microphone", detail: "To hear your voice.") {
+                permissionRow("Microphone", detail: "Hear your voice") {
                     if Permissions.microphoneUndetermined { Permissions.requestMicrophone() }
                     else { Permissions.openMicrophoneSettings() }
                 }
             }
             if !controller.accessibilityGranted {
-                permissionRow("Accessibility", detail: "To use shortcuts and insert text.") {
+                permissionRow("Accessibility", detail: "Shortcuts & text insertion") {
                     _ = Permissions.accessibilityGranted(prompt: true)
                     Permissions.openAccessibilitySettings()
                 }
@@ -186,7 +208,6 @@ private struct DictationHome: View {
     let onReinsertHistory: (String) -> Void
 
     private let liveStreamingTip = LiveStreamingTip()
-    private let rebindShortcutTip = RebindShortcutTip()
 
     init(
         controller: DictationController,
@@ -203,31 +224,28 @@ private struct DictationHome: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Your voice, into words.").font(.system(size: 14, weight: .medium))
-            Text("Click a text field, then use a shortcut.")
-                .font(.system(size: 12)).foregroundStyle(Color.bunuviSecondaryText)
-            VStack(spacing: 14) {
+            VStack(spacing: 10) {
                 shortcutRow(controller.mode == .live ? "Live dictation" : "Hold to talk",
-                            detail: controller.mode == .live ? "Press to start and stop" : "Release to insert",
+                            helpText: controller.mode == .live ? "Press to start and stop. Click to change." : "Hold, speak, release. Click to change.",
                             shortcut: controller.holdShortcut, target: .hold)
-                shortcutRow("Hands-free", detail: "Press to start and stop",
+                shortcutRow("Hands-free", helpText: "Press to start and stop. Click to change.",
                             shortcut: controller.handsFreeShortcut, target: .handsFree)
-                shortcutRow("Remember word", detail: "Highlight a word in any app",
+                shortcutRow("Remember word", helpText: "Highlight a word in any app. Click to change.",
                             shortcut: controller.teachWordShortcut, target: .teachWord)
             }
             .padding(14)
             .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Text("Click a shortcut to change it.").font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                Spacer()
-                Button("Reset") { controller.restoreDefaultShortcuts() }
-                    .controlSize(.mini).disabled(!controller.canEditSettings)
-            }
             if controller.shortcutCaptureTarget != nil {
                 HStack {
-                    Text("Press your new shortcut.").font(.caption)
+                    Text("Press new shortcut…").font(.caption)
                     Spacer()
                     Button("Cancel") { controller.cancelShortcutCapture() }.keyboardShortcut(.cancelAction)
+                }
+            } else if controller.hasCustomShortcuts {
+                HStack {
+                    Spacer()
+                    Button("Reset shortcuts") { controller.restoreDefaultShortcuts() }
+                        .controlSize(.mini).disabled(!controller.canEditSettings)
                 }
             }
             if let error = controller.shortcutError {
@@ -240,7 +258,6 @@ private struct DictationHome: View {
                     showSettings()
                 }
             }
-            TipView(rebindShortcutTip)
             if !displayedHistoryEntries.isEmpty {
                 Divider()
                 RecentDictationsSection(
@@ -251,12 +268,9 @@ private struct DictationHome: View {
                 )
             }
             Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                WordInputRow(placeholder: "Add a word to remember…", dictionary: dictionary)
-                MyWordsLink(count: dictionary.savedWords.count, action: showWords)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.vertical, 2)
-            }
+            MyWordsLink(count: dictionary.savedWords.count, action: showWords)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.vertical, 2)
         }
     }
 
@@ -268,14 +282,10 @@ private struct DictationHome: View {
         return [DictationHistoryEntry(text: controller.lastTranscription, languageLabel: controller.lastTranscriptionMeta?.displaySummary)]
     }
 
-    private func shortcutRow(_ title: String, detail: String, shortcut: KeyboardShortcut,
+    private func shortcutRow(_ title: String, helpText: String, shortcut: KeyboardShortcut,
                              target: DictationController.ShortcutTarget) -> some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12, weight: .medium))
-                Text(detail).font(.system(size: 11)).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(title).font(.system(size: 12, weight: .medium))
             Spacer(minLength: 10)
             Button { controller.captureShortcut(for: target) } label: {
                 Text(controller.shortcutCaptureTarget == target ? "Press keys…" : shortcut.displayName)
@@ -287,7 +297,7 @@ private struct DictationHome: View {
             .buttonStyle(.plain).layoutPriority(1)
             .disabled(!controller.canCaptureShortcut)
             .accessibilityLabel("Change \(title.lowercased()) shortcut")
-            .help("Change shortcut")
+            .help(helpText)
         }
     }
 }
@@ -309,7 +319,7 @@ private struct RecentDictationsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(entries.count > 1 ? "Recent dictations (\(entries.count))" : "Last dictation")
+                Text("Recent")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.bunuviSecondaryText)
                 Spacer()
@@ -360,32 +370,23 @@ private struct HistoryEntryRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Button(action: onReinsert) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if isLatest || entry.languageLabel != nil {
-                        HStack(spacing: 6) {
-                            if let summary = entry.languageLabel {
-                                Text(summary)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color.bunuviAccent)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.bunuviSurface, in: Capsule())
-                                    .modifier(OptionalAccessibilityID(id: isLatest ? "last-transcription-language" : nil))
-                            }
-                            if isLatest {
-                                Text("Click to re-insert")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Color.bunuviSecondaryText)
-                            }
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 5) {
                     Text(entry.text)
                         .font(.system(size: 12))
                         .foregroundStyle(Color.bunuviText)
                         .lineLimit(isLatest ? 3 : 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .modifier(OptionalAccessibilityID(id: isLatest ? "last-transcription-text" : nil))
+                    if let summary = entry.languageLabel {
+                        Text(summary)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.bunuviAccent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.bunuviSurface, in: Capsule())
+                            .modifier(OptionalAccessibilityID(id: isLatest ? "last-transcription-language" : nil))
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -429,91 +430,98 @@ private struct OptionalAccessibilityID: ViewModifier {
 private struct DictationSettings: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var updater: UpdaterController
-    let words: () -> Void
     let showOnboarding: () -> Void
     let checkForUpdates: () -> Void
 
-    @State private var showSupportedLanguages = false
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Settings").font(.headline)
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("Dictation", selection: $controller.mode) {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsSection("Dictation") {
+                Picker("Mode", selection: $controller.mode) {
                     ForEach(DictationMode.allCases) { Text($0.displayName).tag($0) }
                 }
-                Text(controller.mode == .live
-                     ? "Types words as you speak."
-                     : "Transcribes when you stop and pastes at your cursor.")
-                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                if controller.mode == .live {
-                    Text("Press either shortcut to start and stop. If the field refuses an update or focus changes, listening continues and the final text stays in Bunuvi.")
-                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Picker("Language", selection: $controller.language) {
-                    Text("Auto-detect (14 languages)").tag(DictationLanguage.auto)
-                    Divider()
-                    ForEach(DictationLanguage.supportedLanguages) {
-                        Text($0.displayName).tag($0)
+                .font(.callout)
+                Divider()
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker("Language", selection: $controller.language) {
+                        Text("Auto-detect").tag(DictationLanguage.auto)
+                        Divider()
+                        ForEach(DictationLanguage.supportedLanguages) {
+                            Text($0.displayName).tag($0)
+                        }
                     }
+                    .font(.callout)
+                    Text(controller.language == .auto
+                         ? "Lock one for short phrases."
+                         : "Locked to \(controller.language.englishName).")
+                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                 }
-                Text(languageGuidance)
-                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
                 if controller.usingEuropeanOnlyFallback {
-                    Text("Fallback engine active: supports European languages only (not Arabic, Chinese, Japanese, Korean, or Vietnamese).")
+                    Text("Fallback engine: European languages only.")
                         .font(.caption).foregroundStyle(Color.bunuviWarning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                DisclosureGroup("Supported languages (14)", isExpanded: $showSupportedLanguages) {
-                    Text(DictationLanguage.supportedLanguages.map(\.englishName).joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 4)
-                }
-                .font(.caption)
-                .foregroundStyle(Color.bunuviSecondaryText)
-                Picker("Auto-stop on silence", selection: $controller.silenceTimeoutOption) {
+                Divider()
+                Picker("Silence auto-stop", selection: $controller.silenceTimeoutOption) {
                     ForEach(SilenceTimeoutOption.allCases) { Text($0.displayName).tag($0) }
                 }
-                Text(controller.silenceTimeoutOption == .off
-                     ? "Hands-free and live sessions keep listening until you stop them."
-                     : "Stops hands-free and live dictation after \(controller.silenceTimeoutOption.displayName) without speech.")
-                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                Toggle("Voice isolation", isOn: $controller.voiceIsolationEnabled)
-                    .font(.callout)
-                Text("Reduces background noise in loud environments. May briefly lower other playing audio while recording.")
-                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                .font(.callout)
+                Divider()
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle("Voice isolation", isOn: $controller.voiceIsolationEnabled)
+                        .font(.callout)
+                    Text("Cuts noise; may lower other audio.")
+                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                }
             }
             .disabled(!controller.canEditSettings)
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("Dictation history", selection: $controller.historyLimit) {
+
+            settingsSection("History") {
+                Picker("Keep recent", selection: $controller.historyLimit) {
                     ForEach(DictationHistoryLimit.allCases) { Text($0.displayName).tag($0) }
                 }
+                .font(.callout)
                 .disabled(!controller.canEditSettings)
-                Toggle("Clear history on quit", isOn: $controller.clearHistoryOnQuit)
+                Divider()
+                Toggle("Clear on quit", isOn: $controller.clearHistoryOnQuit)
                     .font(.callout)
                     .disabled(!controller.canEditSettings)
+                Divider()
                 HStack {
-                    Text(controller.historyLimit == .off
-                         ? "History storage is turned off."
-                         : "Keeps up to \(controller.historyLimit.rawValue) recent transcripts locally.")
-                        .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                    Spacer()
-                    Button("Clear History", role: .destructive) {
+                    Button("Clear history", role: .destructive) {
                         controller.clearDictationHistory()
                     }
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .font(.callout)
+                    .foregroundStyle(
+                        controller.dictationHistory.isEmpty && controller.lastTranscription.isEmpty
+                            ? Color.bunuviSecondaryText : Color.red
+                    )
                     .disabled(controller.dictationHistory.isEmpty && controller.lastTranscription.isEmpty)
+                    Spacer()
+                    let count = controller.dictationHistory.count
+                    if count > 0 {
+                        Text("\(count) saved")
+                            .font(.caption)
+                            .foregroundStyle(Color.bunuviSecondaryText)
+                    }
                 }
             }
-            Divider()
-            MyWordsLink(count: controller.dictionary.savedWords.count, action: words)
+
+            settingsSection("Updates") {
+                Toggle("Auto-update", isOn: $updater.automaticallyChecksForUpdates)
+                    .font(.callout).disabled(!updater.isAvailable)
+                Divider()
+                Toggle("Beta channel", isOn: $updater.includesBetaUpdates)
+                    .font(.callout)
+                Divider()
+                HStack {
+                    Button("Check now", action: checkForUpdates)
+                        .controlSize(.small).disabled(!updater.canCheckForUpdates)
+                    Spacer()
+                    Text(updater.versionSummary).font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+                }
+            }
+
             Button(action: showOnboarding) {
                 HStack {
                     Label("Welcome guide", systemImage: "sparkles")
@@ -523,44 +531,36 @@ private struct DictationSettings: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button("Check for updates…", action: checkForUpdates)
-                        .controlSize(.small).disabled(!updater.canCheckForUpdates)
-                    Spacer()
-                    Text(updater.versionSummary).font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                }
-                Toggle("Automatically check for updates", isOn: $updater.automaticallyChecksForUpdates)
-                    .font(.callout).disabled(!updater.isAvailable)
-                Toggle("Include beta updates", isOn: $updater.includesBetaUpdates).font(.callout)
-            }
         }
     }
 
-    private var languageGuidance: String {
-        if controller.language == .auto {
-            return "Detects 14 languages automatically as you speak. Pick a specific language to improve short-phrase accuracy and avoid accidental language or script switching."
+    private func settingsSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.bunuviSecondaryText)
+                .padding(.leading, 2)
+            VStack(alignment: .leading, spacing: 9) {
+                content()
+            }
+            .padding(11)
+            .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 10))
         }
-        return "Locked to \(controller.language.englishName) for better short-phrase accuracy and consistent script. Switch back to Auto-detect anytime to mix languages."
     }
 }
 
 private struct MyWordsView: View {
     @ObservedObject var dictionary: CorrectionDictionary
-    private let autoLearnTip = AutoLearnWordsTip()
+    let teachWordShortcut: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Words here are boosted during speech recognition.")
-                .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            TipView(autoLearnTip)
-            WordInputRow(placeholder: "Add a word or phrase…", dictionary: dictionary)
+        VStack(alignment: .leading, spacing: 12) {
+            WordInputRow(placeholder: "Add word or phrase…", dictionary: dictionary)
             if dictionary.savedWords.isEmpty {
-                Text("No saved words yet. Highlight a word in any app and press your Remember Word shortcut, or add one above.")
+                Text("No words yet. Add one above or press \(teachWordShortcut) on any highlighted word.")
                     .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -577,7 +577,11 @@ private struct MyWordsView: View {
                 .frame(maxHeight: 160)
             }
             Divider()
-            Toggle("Auto-save when I fix pasted text", isOn: $dictionary.learnsCorrections).font(.callout)
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Learn from edits", isOn: $dictionary.learnsCorrections).font(.callout)
+                Text("Saves fixes made within 2 min.")
+                    .font(.caption).foregroundStyle(Color.bunuviSecondaryText)
+            }
         }
     }
 }

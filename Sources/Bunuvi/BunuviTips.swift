@@ -26,17 +26,11 @@ enum BunuviTips {
         } else {
             LiveStreamingTip.standardDictationCompleted.sendDonation()
         }
-        RebindShortcutTip.dictationCompleted.sendDonation()
     }
 
     static func recordLiveModeUsed() {
         guard isConfigured else { return }
         LiveStreamingTip.hasUsedLiveMode = true
-    }
-
-    static func recordShortcutCustomized() {
-        guard isConfigured else { return }
-        RebindShortcutTip.hasCustomizedShortcut = true
     }
 }
 
@@ -45,11 +39,11 @@ struct LiveStreamingTip: Tip {
     @Parameter static var hasUsedLiveMode: Bool = false
 
     var title: Text {
-        Text("Try Live streaming")
+        Text("Try Live mode")
     }
 
     var message: Text? {
-        Text("See words appear as you speak. Switch modes anytime in Settings.")
+        Text("Types words as you speak.")
     }
 
     var image: Image? {
@@ -57,47 +51,11 @@ struct LiveStreamingTip: Tip {
     }
 
     var actions: [Action] {
-        Action(id: "open-settings", title: "Open Settings")
+        Action(id: "open-settings", title: "Settings")
     }
 
     var rules: [Rule] {
         #Rule(Self.standardDictationCompleted) { $0.donations.count >= 3 }
         #Rule(Self.$hasUsedLiveMode) { !$0 }
-    }
-}
-
-struct RebindShortcutTip: Tip {
-    static let dictationCompleted = Event(id: "bunuvi.dictationCompleted")
-    @Parameter static var hasCustomizedShortcut: Bool = false
-
-    var title: Text {
-        Text("Make shortcuts yours")
-    }
-
-    var message: Text? {
-        Text("Click any shortcut above to rebind it to keys that feel natural.")
-    }
-
-    var image: Image? {
-        Image(systemName: "keyboard")
-    }
-
-    var rules: [Rule] {
-        #Rule(Self.dictationCompleted) { $0.donations.count >= 5 }
-        #Rule(Self.$hasCustomizedShortcut) { !$0 }
-    }
-}
-
-struct AutoLearnWordsTip: Tip {
-    var title: Text {
-        Text("Learns from your edits")
-    }
-
-    var message: Text? {
-        Text("Fix a pasted word within 2 minutes and Bunuvi saves the correction automatically.")
-    }
-
-    var image: Image? {
-        Image(systemName: "sparkles")
     }
 }

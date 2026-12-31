@@ -5,7 +5,7 @@ enum DictationMode: String, CaseIterable, Identifiable {
     case standard, live
 
     var id: String { rawValue }
-    var displayName: String { self == .live ? "Live streaming" : "After recording" }
+    var displayName: String { self == .live ? "Live" : "After recording" }
 }
 
 enum SilenceTimeoutOption: Int, CaseIterable, Identifiable {
@@ -19,10 +19,10 @@ enum SilenceTimeoutOption: Int, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .thirtySeconds: "30 seconds"
-        case .oneMinute: "1 minute"
-        case .twoMinutes: "2 minutes"
-        case .fiveMinutes: "5 minutes"
+        case .thirtySeconds: "30 s"
+        case .oneMinute: "1 min"
+        case .twoMinutes: "2 min"
+        case .fiveMinutes: "5 min"
         case .off: "Off"
         }
     }
@@ -42,9 +42,9 @@ enum DictationHistoryLimit: Int, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .off: "Off (0)"
+        case .off: "Off"
         case .ten: "10"
-        case .twentyFive: "25 (default)"
+        case .twentyFive: "25"
         case .fifty: "50"
         }
     }

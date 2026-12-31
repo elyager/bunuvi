@@ -207,10 +207,6 @@ private struct OnboardingFooter: View {
             if step != .setup {
                 Button("Back", action: onBack)
                     .controlSize(.large)
-            } else {
-                Label("100% on-device", systemImage: "lock.shield")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.bunuviSecondaryText)
             }
             Spacer()
             Button(step == .vocabulary ? "Start dictating" : "Continue", action: onNext)
@@ -231,9 +227,9 @@ private struct SetupStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Private, on-device dictation.")
+                Text("Private, on-device dictation")
                     .font(.system(size: 22, weight: .semibold))
-                Text("Grant two macOS permissions while Bunuvi prepares on-device dictation.")
+                Text("Grant two permissions to get started.")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.bunuviSecondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -243,7 +239,7 @@ private struct SetupStepView: View {
                 PermissionCard(
                     icon: "mic.fill",
                     title: "Microphone",
-                    detail: "To hear your voice locally on your Mac.",
+                    detail: "Hear your voice",
                     granted: controller.microphoneGranted
                 ) {
                     if Permissions.microphoneUndetermined {
@@ -256,7 +252,7 @@ private struct SetupStepView: View {
                 PermissionCard(
                     icon: "keyboard",
                     title: "Accessibility",
-                    detail: "To detect global shortcuts and insert text at your cursor.",
+                    detail: "Global shortcuts and text insertion",
                     granted: controller.accessibilityGranted
                 ) {
                     _ = Permissions.accessibilityGranted(prompt: true)
@@ -264,19 +260,6 @@ private struct SetupStepView: View {
                 }
 
                 ModelStatusCard(controller: controller)
-            }
-
-            if controller.microphoneGranted && controller.accessibilityGranted {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.bunuviAccent)
-                    Text(controller.modelReady
-                         ? "Everything is ready—head to the next step to try it out."
-                         : "Permissions granted! You can continue while dictation finishes preparing.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.bunuviSecondaryText)
-                }
-                .padding(.top, 4)
             }
         }
     }
@@ -368,10 +351,10 @@ private struct ModelStatusCard: View {
         if let error = controller.lastError { return error }
         if controller.modelReady {
             return controller.usingEuropeanOnlyFallback
-                ? "Downloaded and ready for European languages."
-                : "Downloaded and ready for 14 languages with auto-detect."
+                ? "Ready for European languages"
+                : "Ready for 14 languages"
         }
-        return "Preparing on-device speech recognition (downloads once)…"
+        return "Downloading speech model…"
     }
 }
 
@@ -386,9 +369,9 @@ private struct SandboxStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Try dictating right here.")
+                Text("Try dictating")
                     .font(.system(size: 22, weight: .semibold))
-                Text("Click the box below, then use a shortcut to speak.")
+                Text("Click below, then press a shortcut.")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.bunuviSecondaryText)
             }
@@ -396,13 +379,11 @@ private struct SandboxStepView: View {
             HStack(spacing: 10) {
                 ShortcutBadgeCard(
                     title: controller.mode == .live ? "Live dictation" : "Hold to talk",
-                    detail: controller.mode == .live ? "Press to start & stop" : "Hold, speak, release",
                     keyLabel: controller.holdShortcut.displayName,
                     isActive: controller.phase == .recording
                 )
                 ShortcutBadgeCard(
                     title: "Hands-free",
-                    detail: "Press once to start & stop",
                     keyLabel: controller.handsFreeShortcut.displayName,
                     isActive: controller.phase == .recording
                 )
@@ -446,7 +427,7 @@ private struct SandboxStepView: View {
                         )
 
                     if sandboxText.isEmpty {
-                        Text("Try saying: “Hello Bunuvi, this is private on-device dictation.”")
+                        Text("Say anything to test…")
                             .font(.system(size: 13))
                             .foregroundStyle(Color.bunuviSecondaryText.opacity(0.7))
                             .padding(.horizontal, 15)
@@ -458,50 +439,35 @@ private struct SandboxStepView: View {
             .padding(12)
             .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Mode")
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Picker("Mode", selection: $controller.mode) {
-                        ForEach(DictationMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
+            HStack {
+                Text("Mode")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Picker("Mode", selection: $controller.mode) {
+                    ForEach(DictationMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 240)
-                    .disabled(!controller.canEditSettings)
                 }
-                Text(controller.mode == .live
-                     ? "Live streaming types words as you speak."
-                     : "After recording transcribes when you stop and pastes cleanly at your cursor.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.bunuviSecondaryText)
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+                .disabled(!controller.canEditSettings)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Language")
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Picker("Language", selection: $controller.language) {
-                        Text("Auto-detect (14 languages)").tag(DictationLanguage.auto)
-                        Divider()
-                        ForEach(DictationLanguage.supportedLanguages) { lang in
-                            Text(lang.displayName).tag(lang)
-                        }
+            HStack {
+                Text("Language")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Picker("Language", selection: $controller.language) {
+                    Text("Auto-detect").tag(DictationLanguage.auto)
+                    Divider()
+                    ForEach(DictationLanguage.supportedLanguages) { lang in
+                        Text(lang.displayName).tag(lang)
                     }
-                    .labelsHidden()
-                    .frame(width: 240)
-                    .disabled(!controller.canEditSettings)
                 }
-                Text(controller.language == .auto
-                     ? "Auto-detects 14 languages as you speak. Lock a single language here or in Settings to improve short-phrase accuracy and avoid accidental script switching."
-                     : "Locked to \(controller.language.englishName) for better short-phrase accuracy and consistent script. Switch back to Auto-detect anytime to mix languages.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                .labelsHidden()
+                .frame(width: 240)
+                .disabled(!controller.canEditSettings)
             }
         }
         .onAppear {
@@ -538,20 +504,20 @@ private struct SandboxStepView: View {
     private var sandboxStatusText: String {
         switch controller.phase {
         case .recording:
-            controller.mode == .live ? "Streaming live…" : "Listening… release when done"
+            controller.mode == .live ? "Streaming…" : "Listening…"
         case .transcribing:
             "Transcribing…"
         case .loadingModel:
-            "Preparing dictation…"
+            "Preparing…"
         case .idle:
             if !controller.microphoneGranted || !controller.accessibilityGranted {
-                "Enable Microphone & Accessibility in Step 1 to test shortcuts"
+                "Enable permissions in Step 1"
             } else if !controller.modelReady {
-                "Waiting for dictation to finish preparing"
+                "Preparing…"
             } else if didDictateInSandbox {
                 "Nice! That worked."
             } else {
-                "Ready — press a shortcut to try it"
+                "Ready"
             }
         }
     }
@@ -559,29 +525,23 @@ private struct SandboxStepView: View {
 
 private struct ShortcutBadgeCard: View {
     let title: String
-    let detail: String
     let keyLabel: String
     let isActive: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Text(keyLabel)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        isActive ? Color.bunuviAccent : Color.bunuviSurface,
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .foregroundStyle(isActive ? Color.bunuviSurface : Color.bunuviText)
-            }
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(Color.bunuviSecondaryText)
+        HStack {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+            Spacer()
+            Text(keyLabel)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    isActive ? Color.bunuviAccent : Color.bunuviSurface,
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .foregroundStyle(isActive ? Color.bunuviSurface : Color.bunuviText)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -608,12 +568,11 @@ private struct VocabularyStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Teach Bunuvi your words.")
+                Text("Teach Bunuvi your words")
                     .font(.system(size: 22, weight: .semibold))
-                Text("Boost names, brands, and jargon so they transcribe accurately every time.")
+                Text("Add names and terms to boost recognition.")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -672,49 +631,16 @@ private struct VocabularyStepView: View {
             .padding(14)
             .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 12))
 
-            VStack(alignment: .leading, spacing: 10) {
-                FeatureHintRow(
-                    icon: "sparkles",
-                    title: "Auto-learns your fixes",
-                    detail: "Edit a pasted word within 2 minutes and Bunuvi remembers the correction."
-                )
-                FeatureHintRow(
-                    icon: "menubar.arrow.up.rectangle",
-                    title: "Always in your menu bar",
-                    detail: "Click the Bunuvi icon at the top of your screen to rebind shortcuts or adjust settings."
-                )
-            }
+            Text("Bunuvi also learns words you fix after pasting and lives in your menu bar.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.bunuviSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func addDraftWord() {
         if dictionary.addVocabulary(draftWord) != nil {
             draftWord = ""
-        }
-    }
-}
-
-private struct FeatureHintRow: View {
-    let icon: String
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.bunuviAccent)
-                .frame(width: 24, height: 24)
-                .background(Color.bunuviControl, in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.bunuviSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 }

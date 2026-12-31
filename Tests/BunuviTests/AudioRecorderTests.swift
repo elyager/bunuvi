@@ -54,4 +54,11 @@ final class AudioRecorderTests: XCTestCase {
             .reduce(Float(0)) { max($0, abs($1)) }
         XCTAssertGreaterThan(peak, 0.25, "Expected non-silent mono audio from channel 0")
     }
+
+    func testEffectiveVoiceIsolationDisablesVoiceProcessingOnBluetoothInput() {
+        XCTAssertTrue(AudioRecorder.effectiveVoiceIsolation(requested: true, isBluetooth: false))
+        XCTAssertFalse(AudioRecorder.effectiveVoiceIsolation(requested: true, isBluetooth: true))
+        XCTAssertFalse(AudioRecorder.effectiveVoiceIsolation(requested: false, isBluetooth: false))
+        XCTAssertFalse(AudioRecorder.effectiveVoiceIsolation(requested: false, isBluetooth: true))
+    }
 }

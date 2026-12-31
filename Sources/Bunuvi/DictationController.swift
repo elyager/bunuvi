@@ -296,6 +296,10 @@ final class DictationController: ObservableObject {
         hotkey.cancelCapture()
     }
 
+    var hasCustomShortcuts: Bool {
+        holdShortcut != .rightOption || handsFreeShortcut != .functionSpace || teachWordShortcut != .controlOptionW
+    }
+
     func restoreDefaultShortcuts() {
         guard canEditSettings else { return }
         cancelShortcutCapture()
@@ -325,7 +329,6 @@ final class DictationController: ObservableObject {
         case .teachWord: teachWordShortcut = shortcut
         }
         shortcutError = nil
-        BunuviTips.recordShortcutCustomized()
     }
 
     func teachSelectedWord() {
@@ -371,12 +374,12 @@ final class DictationController: ObservableObject {
                 return true
             }
             system.copyToClipboard(trimmed)
-            overlay.flash("Copied — no text field focused")
+            overlay.flash("Copied to clipboard")
             return false
         }
         system.copyToClipboard(trimmed)
         accessibilityGranted = false
-        overlay.flash("Copied — enable Accessibility to insert text")
+        overlay.flash("Copied — enable Accessibility")
         return false
     }
 
@@ -470,16 +473,16 @@ final class DictationController: ObservableObject {
 
     private func beginRecording(mode: RecordingMode) {
         guard phase == .idle, shortcutCaptureTarget == nil else {
-            if phase == .loadingModel { overlay.flash("Still preparing dictation…") }
+            if phase == .loadingModel { overlay.flash("Still preparing…") }
             return
         }
-        guard modelReady else { overlay.flash("Open Bunuvi to retry setup"); return }
+        guard modelReady else { overlay.flash("Retry setup in Bunuvi"); return }
         if !microphoneGranted || !accessibilityGranted {
             refreshPermissions()
         }
         guard microphoneGranted, accessibilityGranted else {
             Log.app.error("dictation permission missing")
-            overlay.flash("Open Bunuvi to enable dictation permissions")
+            overlay.flash("Enable permissions in Bunuvi")
             return
         }
         do {
@@ -782,8 +785,8 @@ final class DictationController: ObservableObject {
                         overlay.flashCompleted("Inserted")
                         if !segmentText.isEmpty { correctionMonitor.watch(segmentText, destination: destination) }
                     } else {
-                        lastError = "Some live text could not be inserted. Copy the final text from Bunuvi."
-                        overlay.flash("Final text is in Bunuvi")
+                        lastError = "Couldn't insert — saved in Bunuvi."
+                        overlay.flash("Saved in Bunuvi")
                     }
                     phase = .idle
                     return
@@ -809,13 +812,13 @@ final class DictationController: ObservableObject {
                 overlay.flashCompleted("Inserted")
             } else {
                 Log.app.info("no editable element focused — copied to clipboard instead")
-                overlay.flash("Copied — no text field focused")
+                overlay.flash("Copied to clipboard")
             }
         } else {
             Log.app.error("accessibility not granted — copied to clipboard instead")
             system.copyToClipboard(text)
             accessibilityGranted = false
-            overlay.flash("Copied — enable Accessibility to insert text")
+            overlay.flash("Copied — enable Accessibility")
         }
         correctionMonitor.watch(text, destination: correctionDestination)
     }
