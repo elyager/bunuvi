@@ -6,6 +6,16 @@
     <description><![CDATA[Updates for Bunuvi]]></description>
     <language>en</language>
     <item>
+      <title>Version 0.3.4</title>
+      <pubDate>Thu, 31 Dec 2026 00:30:34 GMT</pubDate>
+      <sparkle:version>14</sparkle:version>
+      <sparkle:shortVersionString>0.3.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.3.4</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Fix AirPods and Bluetooth microphone capture when Voice Isolation is enabled</li><li>Pre-warm AVAudioEngine and move audio and global hotkey event tap off the main thread for instant start/stop responsiveness</li><li>Use Bluetooth-aware stop-tail capture (450 ms on AirPods/Bluetooth, 250 ms on built-in/USB) so final words aren&#x27;t clipped</li><li>Add incremental background chunk transcription in batch mode to cut end-of-dictation latency</li></ul>]]></description>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.3.4/Bunuvi-0.3.4-arm64.dmg" sparkle:edSignature="pqltCtxVOb2HfbYdy6xVxWDNHShxtpIc7iYXjKSdjqmDtKIL24OZ8iA8XWj86Yhv+zZWZeGHfoGZZ1Bw8CsiDA==" length="13009462" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.3.1</title>
       <pubDate>Mon, 28 Dec 2026 20:41:20 GMT</pubDate>
       <sparkle:version>11</sparkle:version>
