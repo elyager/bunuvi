@@ -65,7 +65,7 @@ clean:
 	rm -rf .build
 
 # Standalone benchmark executable and bundle; does not build or copy Bunuvi.
-.PHONY: model-lab test-model-lab setup-phonon setup-mlx-audio
+.PHONY: model-lab test-model-lab setup-phonon setup-mlx-audio setup-tinyasr
 PHONON_PYTHON ?= python3.11
 MLX_AUDIO_PYTHON ?= python3.13
 setup-phonon:
@@ -75,6 +75,21 @@ setup-phonon:
 setup-mlx-audio:
 	$(MLX_AUDIO_PYTHON) -m venv .build/mlx-audio-venv
 	.build/mlx-audio-venv/bin/python3 -m pip install 'mlx-audio==0.6.10' soundfile
+
+setup-tinyasr:
+	mkdir -p .build/tinyasr/models
+	if [ ! -d .build/tinyasr/src/.git ]; then \
+		git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr.git .build/tinyasr/src && \
+		(cd .build/tinyasr/src && git sparse-checkout set src include); \
+	fi
+	(cd .build/tinyasr/src && cargo build --release --features c-api)
+	cc -shared -Wl,-all_load .build/tinyasr/src/target/release/libtinyasr.a -o .build/tinyasr/libtinyasr.dylib
+	for f in en-es-it-pt.tzf silero_vad.onnx tinylid.bin; do \
+		if [ ! -f ".build/tinyasr/models/$$f" ]; then \
+			curl -fsSL "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/$$f.gz" | gunzip > ".build/tinyasr/models/$$f.tmp" && \
+			mv ".build/tinyasr/models/$$f.tmp" ".build/tinyasr/models/$$f"; \
+		fi; \
+	done
 
 model-lab:
 	xcodebuild -skipPackagePluginValidation -skipMacroValidation -scheme ModelLab -configuration Release -destination 'platform=macOS' -derivedDataPath .build/xcode -clonedSourcePackagesDirPath .build/xcode-packages $(RELEASE_SETTINGS) $(LOCAL_SIGNING) build

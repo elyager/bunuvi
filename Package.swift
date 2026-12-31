@@ -37,6 +37,7 @@ let package = Package(
             resources: [
                 .copy("Resources/phonon_worker.py"),
                 .copy("Resources/mlx_audio_worker.py"),
+                .copy("Resources/tinyasr_worker.py"),
             ]
         ),
         .testTarget(

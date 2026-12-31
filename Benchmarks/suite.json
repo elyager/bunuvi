@@ -19,6 +19,10 @@
     {
       "id": "phonon-2.5",
       "engine": "phonon25"
+    },
+    {
+      "id": "tinyasr-en-es-it-pt",
+      "engine": "tinyASR"
     }
   ],
   "samples": [

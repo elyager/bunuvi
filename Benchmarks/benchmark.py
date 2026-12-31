@@ -315,7 +315,7 @@ def main():
     models = suite['models']
     supported_engines = (
         'cohereTranscribe2', 'cohereTranscribe2Nano',
-        'parakeetUltra', 'qwen', 'phonon25',
+        'parakeetUltra', 'qwen', 'phonon25', 'tinyASR',
     )
     for model in models:
         if model['engine'] not in supported_engines:

@@ -4,7 +4,7 @@ import Foundation
 /// Lab choices are independent of the production dictation model preference.
 enum ComparisonModel: String, CaseIterable, Identifiable {
     case cohereTranscribe2, cohereTranscribe2Nano
-    case parakeetUltra, qwen, phonon25
+    case parakeetUltra, qwen, phonon25, tinyASR
     case streamCohereNano, streamAppleEnglish, streamAppleSpanish, streamNemotron
 
     var id: String { rawValue }
@@ -22,6 +22,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
         if let batch = Engine(rawValue: rawValue) { return batch.displayName }
         switch self {
         case .phonon25: return "Phonon-2.5 (Legacy)"
+        case .tinyASR: return "TinyASR (INT4 Zipformer)"
         case .streamCohereNano: return "Cohere 2.0 Nano · Live"
         case .streamAppleEnglish: return "Apple Speech · Live English"
         case .streamAppleSpanish: return "Apple Speech · Live Español"
@@ -32,6 +33,7 @@ enum ComparisonModel: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .phonon25: return "Legacy · automatic / mixed language · ignores the batch language hint · run make setup-phonon once."
+        case .tinyASR: return "35 MB INT4 Zipformer (en/es/it/pt) · CPU-only · tinylid auto language · run make setup-tinyasr once."
         case .cohereTranscribe2: return "2B multilingual MLX model · supports auto + 14 language hints · run make setup-mlx-audio once."
         case .cohereTranscribe2Nano: return "450M multilingual MLX model · supports auto + 14 language hints · run make setup-mlx-audio once."
         case .streamCohereNano: return "Rolling-prefix live streaming · supports auto + 14 language hints · run make setup-mlx-audio once."

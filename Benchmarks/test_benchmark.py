@@ -21,6 +21,11 @@ mlx_spec = importlib.util.spec_from_file_location(
 mlx_audio_worker = importlib.util.module_from_spec(mlx_spec)
 mlx_spec.loader.exec_module(mlx_audio_worker)
 
+tinyasr_spec = importlib.util.spec_from_file_location(
+    'tinyasr_worker', Path(__file__).resolve().parents[1] / 'Sources/ModelLab/Resources/tinyasr_worker.py')
+tinyasr_worker = importlib.util.module_from_spec(tinyasr_spec)
+tinyasr_spec.loader.exec_module(tinyasr_worker)
+
 
 class MetricsTests(unittest.TestCase):
     def test_character_distance_matches_dynamic_programming(self):
@@ -61,6 +66,7 @@ class WorkerFailureTests(unittest.TestCase):
                 {'id': 'ultra', 'engine': 'parakeetUltra'},
                 {'id': 'qwen', 'engine': 'qwen'},
                 {'id': 'phonon', 'engine': 'phonon25'},
+                {'id': 'tinyasr', 'engine': 'tinyASR'},
             ], 'samples': []}))
             worker = root / 'worker'
             worker.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"type":"prepared","prepare_seconds":0}\' > "$4"\n')
@@ -175,6 +181,46 @@ class MLXAudioWorkerTests(unittest.TestCase):
 
         nano_text, nano_lang = mlx_audio_worker.transcribe_samples('cohereTranscribe2Nano', model, samples, 'auto', mx)
         self.assertEqual((nano_text, nano_lang), ('Hola world', 'auto'))
+
+
+class TinyASRWorkerTests(unittest.TestCase):
+    def test_join_words_respects_join_flag(self):
+        words = [
+            {'text': 'Hello,'},
+            {'text': 'world'},
+            {'text': '\n\n', 'join': True},
+            {'text': 'Next'},
+        ]
+        self.assertEqual(tinyasr_worker.join_words(words), 'Hello, world\n\n Next')
+
+    def test_repetitions_and_barriers(self):
+        samples = array.array('f', [0.25, -0.25] * 800).tobytes()
+        runtime = Mock()
+        runtime.transcribe.return_value = ('Hola mundo', 'es')
+        with tempfile.TemporaryDirectory() as temporary:
+            sample_path = Path(temporary) / 'input.f32'
+            sample_path.write_bytes(samples)
+            job = dict(model=dict(id='tinyasr-en-es-it-pt', engine='tinyASR'), repetitions=2,
+                       startSignal='/tmp/start', vocabulary=['GitHub'],
+                       cases=[dict(id='spanish-auto', language='auto', samples=str(sample_path), conversion_seconds=0.05)])
+            waited = []
+            with tempfile.TemporaryFile(mode='w+') as output:
+                def wait(path):
+                    output.seek(0)
+                    records = [json.loads(line) for line in output]
+                    self.assertEqual(records[-1]['type'], 'prepared' if path == '/tmp/start' else 'iteration_ready')
+                    waited.append(path)
+                with patch.object(tinyasr_worker, 'wait_for_signal', side_effect=wait):
+                    tinyasr_worker.run(job, output, runtime, 0.1, {'backend': 'tinyasr-cpu'})
+                output.seek(0)
+                records = [json.loads(line) for line in output]
+        self.assertEqual(waited, ['/tmp/start', '/tmp/start-0', '/tmp/start-1'])
+        results = [r for r in records if r['type'] == 'result']
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]['requested_language'], 'auto')
+        self.assertEqual(results[0]['effective_language'], 'es')
+        self.assertEqual(results[0]['text'], 'Hola mundo')
+        runtime.transcribe.assert_called_with(samples, 1600, 'auto', vocabulary=['GitHub'])
 
 
 if __name__ == '__main__':

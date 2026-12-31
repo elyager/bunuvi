@@ -42,6 +42,9 @@ enum BenchmarkWorker {
                 if job.model.engine == "phonon25" {
                     try PhononBenchmarkWorker.replaceProcess(job: job, output: output)
                 }
+                if job.model.engine == "tinyASR" {
+                    try TinyASRBenchmarkWorker.replaceProcess(job: job, output: output)
+                }
                 if MLXAudioBenchmarkWorker.engines.contains(job.model.engine) {
                     try MLXAudioBenchmarkWorker.replaceProcess(job: job, output: output)
                 }

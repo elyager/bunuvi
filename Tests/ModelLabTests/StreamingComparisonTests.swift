@@ -6,7 +6,7 @@ final class StreamingComparisonTests: XCTestCase {
     func testStreamingCatalogSeparatesBatchAndStreamingCapabilities() {
         let batch = ComparisonModel.allCases.filter { !$0.isStreaming }
         let streaming = ComparisonModel.allCases.filter(\.isStreaming)
-        XCTAssertEqual(batch.map(\.rawValue), Engine.allCases.map(\.rawValue) + ["phonon25"])
+        XCTAssertEqual(batch.map(\.rawValue), Engine.allCases.map(\.rawValue) + ["phonon25", "tinyASR"])
         XCTAssertFalse(streaming.isEmpty)
         XCTAssertNoThrow(try ComparisonModel.streamCohereNano.makeStreamingEngine(language: .es))
         for model in batch {

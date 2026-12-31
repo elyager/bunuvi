@@ -19,6 +19,7 @@ Model Lab is a standalone comparison app sharing `SpeechCore` adapters and model
 ```sh
 make model-lab
 make setup-mlx-audio  # required for Cohere 2.0 / Nano (Python 3.13+)
+make setup-tinyasr    # optional, for TinyASR INT4 Zipformer (Rust/cargo)
 make setup-phonon     # optional, for legacy Phonon-2.5 (Python 3.11; override with PHONON_PYTHON=...)
 
 python3 Benchmarks/benchmark.py --stress
@@ -28,13 +29,24 @@ python3 Benchmarks/benchmark.py --models parakeet-ultra --prepare-only
 make test-benchmarks
 ```
 
-- Suite config: `Benchmarks/suite.json` (English, Spanish, and mixed ES/EN). Engines: `cohereTranscribe2`, `cohereTranscribe2Nano`, `parakeetUltra` (legacy), `qwen` (legacy), `phonon25` (legacy, benchmark-only; override Python with `BUNUVI_PHONON_PYTHON`).
+- Suite config: `Benchmarks/suite.json` (English, Spanish, and mixed ES/EN). Engines: `cohereTranscribe2`, `cohereTranscribe2Nano`, `tinyASR` (benchmark-only; override with `BUNUVI_TINYASR_LIB` / `BUNUVI_TINYASR_MODELS`), `parakeetUltra` (legacy), `qwen` (legacy), `phonon25` (legacy, benchmark-only; override Python with `BUNUVI_PHONON_PYTHON`).
 - Reports default to a new directory in `/tmp`; pass `--output .build/benchmarks/<name>` for an ignored local folder. Output includes `report.md`, `results.json`, and worker logs.
 - Paced Spanish streaming benchmark:
 
 ```sh
 python3 Benchmarks/benchmark_streaming.py --output .build/benchmarks/streaming-run
 ```
+
+## Latest batch comparison (3 repetitions, `--jobs 1`)
+
+| Model | English `auto` (33.4 s) | Spanish `auto` (27.5 s) | Mixed ES/EN `auto` (181.3 s) | Prepare | Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| `cohere-transcribe-2.0-8bit` | 1.52% WER · 1.15 s | 0.00% WER · 0.98 s | 7.61% WER · 6.44 s | 2.11 s | 1,036 MiB |
+| `cohere-transcribe-2.0-nano-8bit` | 1.52% WER · 0.40 s | 0.00% WER · 0.41 s | 10.15% WER · 3.29 s | 0.99 s | 707 MiB |
+| `parakeet-ultra` | 1.52% WER · 0.17 s | 2.99% WER · 0.15 s | 14.47% WER · 0.68 s | 13.57 s | 649 MiB |
+| `tinyasr-en-es-it-pt` | 3.03% WER · 0.36 s | 2.99% WER · 0.23 s | 49.75% WER · 1.83 s | 0.31 s | 328 MiB |
+
+- **TinyASR takeaway:** Fast (~41 MB on disk, 0.31 s load, 0 hallucinations on 5 s / 30 s silence, linear scaling to 12 min at RTF 0.011) and competitive on monolingual EN/ES, but enforces strictly one language per recognition (`tinylid` locks to a single language upfront), causing 49.75%–56.60% WER on mixed ES/EN code-switching. Kept as a benchmark-only engine; **Cohere 2.0 Nano (8-bit)** remains the default with **Parakeet Ultra** as fallback.
 
 ## Diagnostics & logs
 
