@@ -61,4 +61,11 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertFalse(AudioRecorder.effectiveVoiceIsolation(requested: false, isBluetooth: false))
         XCTAssertFalse(AudioRecorder.effectiveVoiceIsolation(requested: false, isBluetooth: true))
     }
+
+    func testShouldKeepEngineWarmSkipsVoiceIsolationAndBluetooth() {
+        XCTAssertTrue(AudioRecorder.shouldKeepEngineWarm(voiceIsolation: false, isBluetooth: false))
+        XCTAssertFalse(AudioRecorder.shouldKeepEngineWarm(voiceIsolation: true, isBluetooth: false))
+        XCTAssertFalse(AudioRecorder.shouldKeepEngineWarm(voiceIsolation: false, isBluetooth: true))
+        XCTAssertFalse(AudioRecorder.shouldKeepEngineWarm(voiceIsolation: true, isBluetooth: true))
+    }
 }

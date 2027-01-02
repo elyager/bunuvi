@@ -122,8 +122,8 @@ package extension DictationAudioRecording {
 }
 
 /// Captures microphone audio as 16 kHz mono Float32 samples streamed to a temporary `.f32` file on disk.
-/// Keeps an `AVAudioEngine` pre-warmed on a dedicated serial queue and rebuilds it only when the
-/// system default input device, audio route, or voice-isolation setting changes.
+/// Pre-warms `AVAudioEngine` on a dedicated serial queue only when safe to keep idle (no Voice
+/// Processing I/O, which would duck system audio while idle, and no Bluetooth input).
 package final class AudioRecorder: ObservableObject, DictationAudioRecording, @unchecked Sendable {
     @Published package var level: Float = 0
     package var levelPublisher: AnyPublisher<Float, Never> { $level.eraseToAnyPublisher() }
@@ -197,6 +197,16 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
     package func warmUp(voiceIsolation: Bool) {
         engineQueue.async { [weak self] in
             guard let self, !self.isRecording else { return }
+            self.requestedVoiceIsolation = voiceIsolation
+            let currentDeviceID = Self.defaultInputDeviceID()
+            let isBluetooth = Self.isBluetoothDevice(currentDeviceID)
+            guard Self.shouldKeepEngineWarm(voiceIsolation: voiceIsolation, isBluetooth: isBluetooth) else {
+                // Keeping VoiceProcessingIO prepared while idle activates macOS system-wide audio
+                // ducking even when not recording; keeping Bluetooth warm can hold the headset mic.
+                self.teardownEngineOnQueue()
+                Log.audio.info("skipping idle warm-up (voiceIsolation=\(voiceIsolation, privacy: .public), bluetooth=\(isBluetooth, privacy: .public))")
+                return
+            }
             let start = ContinuousClock.now
             do {
                 _ = try self.ensurePreparedEngineOnQueue(voiceIsolation: voiceIsolation, forceRebuild: false)
@@ -342,6 +352,10 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         requested && !isBluetooth
     }
 
+    package static func shouldKeepEngineWarm(voiceIsolation: Bool, isBluetooth: Bool) -> Bool {
+        !effectiveVoiceIsolation(requested: voiceIsolation, isBluetooth: isBluetooth) && !isBluetooth
+    }
+
     private func ensurePreparedEngineOnQueue(voiceIsolation: Bool, forceRebuild: Bool) throws -> AVAudioEngine {
         let currentDeviceID = Self.defaultInputDeviceID()
         let isBluetooth = Self.isBluetoothDevice(currentDeviceID)
@@ -362,7 +376,11 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         if effectiveVoiceIsolation {
             do {
                 try input.setVoiceProcessingEnabled(true)
-                Log.audio.info("voice isolation enabled")
+                input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+                Log.audio.info("voice isolation enabled (ducking=min)")
             } catch {
                 Log.audio.error("could not set voice isolation=true: \(error.localizedDescription, privacy: .public)")
             }
@@ -403,6 +421,7 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         if let existing = engine {
             existing.inputNode.removeTap(onBus: 0)
             existing.stop()
+            existing.reset()
             engine = nil
         }
         engineVoiceIsolation = nil
@@ -414,7 +433,12 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
         if let activeEngine = engine {
             activeEngine.inputNode.removeTap(onBus: 0)
             activeEngine.stop()
-            if needsEngineRebuild {
+            let isBluetooth = lock.withLock { activeInputIsBluetooth }
+            let keepWarm = Self.shouldKeepEngineWarm(
+                voiceIsolation: requestedVoiceIsolation ?? (engineVoiceIsolation ?? false),
+                isBluetooth: isBluetooth
+            )
+            if needsEngineRebuild || !keepWarm {
                 teardownEngineOnQueue()
             }
         }
@@ -473,7 +497,10 @@ package final class AudioRecorder: ObservableObject, DictationAudioRecording, @u
                 let previousVI = self.requestedVoiceIsolation
                 self.teardownEngineOnQueue()
                 if let previousVI {
-                    _ = try? self.ensurePreparedEngineOnQueue(voiceIsolation: previousVI, forceRebuild: true)
+                    let isBluetooth = Self.isBluetoothDevice(Self.defaultInputDeviceID())
+                    if Self.shouldKeepEngineWarm(voiceIsolation: previousVI, isBluetooth: isBluetooth) {
+                        _ = try? self.ensurePreparedEngineOnQueue(voiceIsolation: previousVI, forceRebuild: true)
+                    }
                 }
             }
         }
