@@ -6,6 +6,16 @@
     <description><![CDATA[Updates for Bunuvi]]></description>
     <language>en</language>
     <item>
+      <title>Version 0.3.6</title>
+      <pubDate>Sat, 02 Jan 2027 18:26:33 GMT</pubDate>
+      <sparkle:version>16</sparkle:version>
+      <sparkle:shortVersionString>0.3.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/elyager/bunuvi/releases/tag/v0.3.6</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<ul><li>Fix system-wide volume ducking while Bunuvi is idle in the background with Voice Isolation enabled</li><li>Minimize audio ducking during Voice Isolation recording and avoid holding Bluetooth microphones warm while idle</li></ul>]]></description>
+      <enclosure url="https://github.com/elyager/bunuvi/releases/download/v0.3.6/Bunuvi-0.3.6-arm64.dmg" sparkle:edSignature="Ca4x/N2LNldLYLqMoI8dwlSza5btuDMrJBWUvWkY3yBmNLCXBU2ijzaU5QSopNsbKdSJtKzpSGv14ZghHkDWBA==" length="12997338" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.3.5</title>
       <pubDate>Thu, 31 Dec 2026 02:15:37 GMT</pubDate>
       <sparkle:version>15</sparkle:version>
